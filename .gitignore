@@ -29,6 +29,10 @@ scripts/extras/
 .pi/agent/pi-quota-status/
 .pi/agent/models-store.json
 .pi/agent/extensions/permission-gate.ts
+.pi/agent/missions/
+.pi/agent/tmp/
+.pi/agent/web-search-cache/
+.pi/agent/settings.json.pre-*
 
 # --- Herdr: the folders are linked whole; git keeps only personal config ---
 # herdr: logs, sockets and saved sessions.
@@ -77,9 +81,13 @@ scripts/extras/
 .config/herdr-app/**/*.reset-*
 .config/herdr-app/**/*.old-*
 
+# Omarchy runtime locks.
+.config/omarchy/defaults/*.lock
+
 # --- Generic backup/secret guards ---
 *.bak
 *.bak.*
+*.bak-*
 auth.json
 __pycache__/
 *.pyc

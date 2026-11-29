@@ -3,5 +3,15 @@
     "idleTimeout": 15,
     "directTools": false
   },
-  "mcpServers": {}
+  "mcpServers": {
+    "browser": {
+      "command": "node",
+      "args": [
+        "/home/raja/Projects/forms/bridge/index.js"
+      ],
+      "exposure": "direct",
+      "timeout": 180,
+      "description": "Read, scroll, click and fill forms in browser tabs the user handed over via the Browser Agent extension"
+    }
+  }
 }
