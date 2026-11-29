@@ -55,8 +55,9 @@ BarWidget {
     BarIconButton {
       id: memoryButton
       bar: root.bar
-      text: "󰘚 " + root.memoryUsedText
-      slotSize: glyphPaintedWidth + Style.space(24)
+      text: "󰘚"
+      labelText: root.memoryUsedText
+      slotSize: Style.bar.iconSlot * 2
       tooltipText: "Used memory"
       onPressed: function(button) {
         if (button === Qt.MiddleButton) root.refreshMemory()

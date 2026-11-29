@@ -277,11 +277,9 @@ Panel {
     id: button
     anchors.fill: parent
     bar: root.bar
-    text: root.showPercentage && !vertical
-      ? root.batteryIcon() + " " + Math.round(root.batteryFraction * 100) + "%"
-      : root.batteryIcon()
-    fixedWidth: -1
-    horizontalMargin: 12
+    text: root.batteryIcon()
+    labelText: root.showPercentage && !vertical ? Math.round(root.batteryFraction * 100) + "%" : ""
+    slotSize: Style.bar.iconSlot * (root.showPercentage && !vertical ? 2 : 1)
     tooltipText: ""
     onPressed: function(b) {
       if (!root.batteryPresent) return

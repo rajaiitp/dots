@@ -68,13 +68,9 @@ BarWidget {
     id: button
     anchors.fill: parent
     bar: root.bar
-    text: {
-      if (!panelLoader.item) return ""
-      var icon = panelLoader.item.label || ""
-      var temperature = panelLoader.item.reportTempNum || ""
-      return temperature ? icon + " " + temperature + panelLoader.item.tempUnit : icon
-    }
-    slotSize: Style.bar.statusSlot * (panelLoader.item && panelLoader.item.reportTempNum ? 2 : 1)
+    text: panelLoader.item ? (panelLoader.item.label || "") : ""
+    labelText: (panelLoader.item && panelLoader.item.reportTempNum) ? panelLoader.item.reportTempNum + panelLoader.item.tempUnit : ""
+    slotSize: Style.bar.iconSlot * (labelText !== "" ? 2 : 1)
     // Tooltip suppressed because the panel is the detail view.
     tooltipText: ""
 

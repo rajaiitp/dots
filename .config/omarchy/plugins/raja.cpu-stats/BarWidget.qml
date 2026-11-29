@@ -71,8 +71,9 @@ BarWidget {
   BarIconButton {
     id: cpuButton
     bar: root.bar
-    text: "󰍛 " + root.cpuUsageText
-    slotSize: glyphPaintedWidth + Style.space(24)
+    text: "󰍛"
+    labelText: root.cpuUsageText
+    slotSize: Style.bar.iconSlot * 2
     tooltipText: "CPU utilization"
     onPressed: function(button) {
       if (button === Qt.MiddleButton) root.refresh()
