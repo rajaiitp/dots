@@ -2,7 +2,7 @@
 # ==============================================================================
 # Dotfiles setup script
 # ------------------------------------------------------------------------------
-# One-shot bootstrap for a fresh machine (Arch/Debian Linux and macOS).
+# One-shot bootstrap for a fresh Linux machine (Arch or Debian/Ubuntu).
 # Idempotent — safe to re-run.
 #
 #   ./install.sh              # choose applications/components, then install
@@ -16,8 +16,8 @@
 #   1. Detect OS
 #   2. Symlink tracked configs into $HOME / $HOME/.config (done first so a
 #      later package/install failure never leaves configs unlinked)
-#   3. Install packages (pacman + AUR on Arch, APT on Debian/Ubuntu, or brew
-#      on macOS); bootstrap yay when needed
+#   3. Install packages (pacman + AUR on Arch, APT on Debian/Ubuntu);
+#      bootstrap yay when needed
 #   4. Install language toolchains (rustup, node/bun, uv)
 #   5. Delegate to .pi/install.sh for the pi agent
 #   6. Enable herdr-resume's login service
@@ -90,14 +90,12 @@ if [[ -r /etc/os-release ]]; then
     OS_RELEASE_LIKE=${ID_LIKE:-}
 fi
 
-if [[ $(uname) == Darwin ]]; then
-    OS=macos
-elif [[ -f /etc/arch-release || $OS_RELEASE_ID == arch || $OS_RELEASE_LIKE == *arch* ]]; then
+if [[ -f /etc/arch-release || $OS_RELEASE_ID == arch || $OS_RELEASE_LIKE == *arch* ]]; then
     OS=arch
 elif command -v apt-get >/dev/null 2>&1 && [[ $OS_RELEASE_ID == debian || $OS_RELEASE_ID == ubuntu || $OS_RELEASE_LIKE == *debian* ]]; then
     OS=apt
 else
-    err "unsupported OS. This script targets Arch Linux, Debian/Ubuntu, and macOS."
+    err "unsupported OS. This script targets Arch Linux and Debian/Ubuntu."
     exit 1
 fi
 say "detected OS: ${BOLD}$OS${RESET}, dotfiles at ${BOLD}$DOTS${RESET}"
@@ -111,12 +109,9 @@ say "detected OS: ${BOLD}$OS${RESET}, dotfiles at ${BOLD}$DOTS${RESET}"
 declare -a APP_KEYS=(
     shell core nvim terminals desktop network fonts development tuios pi herdr tuicr tuxedo go cast
 )
-# Indexed state keeps the installer compatible with the Bash 3.2 shipped by
-# older macOS releases; do not require associative arrays or namerefs here.
 declare -a SELECTED_APP_FLAGS=() SELECTED_COMPONENT_KEYS=() SELECTED_COMPONENT_FLAGS=()
 declare -a CHECKLIST_KEYS=() CHECKLIST_LABELS=() CHECKLIST_DEFAULTS=()
-declare -a PKGS_ARCH_SELECTED=() PKGS_APT_SELECTED=() PKGS_MAC_SELECTED=()
-declare -a CASKS_MAC_SELECTED=() NPM_GLOBALS_SELECTED=()
+declare -a PKGS_ARCH_SELECTED=() PKGS_APT_SELECTED=() NPM_GLOBALS_SELECTED=()
 
 declare -a PKGS_ARCH_AUR=()
 
@@ -298,10 +293,10 @@ select_subselections() {
             defaults=(1 1)
             ;;
         desktop)
-            title="Wayland desktop and macOS desktop tools"
-            keys=(desktop_hyprland desktop_hyprlock desktop_hyprpaper desktop_hypridle desktop_hyprpicker desktop_hyprsunset desktop_xdg_portal_hyprland desktop_xdg_portal_gtk desktop_xdg_portal_wlr desktop_waybar desktop_dunst desktop_fuzzel desktop_grim desktop_slurp desktop_hyprshot desktop_swappy desktop_wl_clipboard desktop_wl_clip_persist desktop_polkit desktop_hyprpolkitagent desktop_pcmanfm desktop_gvfs desktop_xwayland desktop_autoraise desktop_aerospace desktop_karabiner)
-            labels=("hyprland — Wayland compositor/window manager" "hyprlock — screen locker" "hyprpaper — wallpaper daemon" "hypridle — idle manager" "hyprpicker — screen color picker" "hyprsunset — screen color-temperature daemon" "xdg-desktop-portal-hyprland — Hyprland portal backend" "xdg-desktop-portal-gtk — GTK portal backend" "xdg-desktop-portal-wlr — wlroots portal backend (APT/alternative)" "waybar — status bar" "dunst — notification daemon" "fuzzel — application launcher" "grim — Wayland screenshot capture" "slurp — Wayland region selector" "hyprshot — Hyprland screenshot helper" "swappy — screenshot annotation tool" "wl-clipboard — Wayland clipboard commands" "wl-clip-persist — persist clipboard after source exits" "polkit/polkitd — privilege authorization service" "hyprpolkitagent — graphical polkit agent" "pcmanfm — graphical file manager" "gvfs — virtual filesystem and removable-device support" "xorg-xwayland/xwayland — X11 application compatibility" "AutoRaise — macOS focus-follows-mouse" "AeroSpace — macOS tiling window manager" "Karabiner-Elements — macOS keyboard remapping")
-            defaults=(1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1)
+            title="Wayland desktop"
+            keys=(desktop_hyprland desktop_hyprlock desktop_hyprpaper desktop_hypridle desktop_hyprpicker desktop_hyprsunset desktop_xdg_portal_hyprland desktop_xdg_portal_gtk desktop_xdg_portal_wlr desktop_waybar desktop_dunst desktop_fuzzel desktop_grim desktop_slurp desktop_hyprshot desktop_swappy desktop_wl_clipboard desktop_wl_clip_persist desktop_polkit desktop_hyprpolkitagent desktop_pcmanfm desktop_gvfs desktop_xwayland)
+            labels=("hyprland — Wayland compositor/window manager" "hyprlock — screen locker" "hyprpaper — wallpaper daemon" "hypridle — idle manager" "hyprpicker — screen color picker" "hyprsunset — screen color-temperature daemon" "xdg-desktop-portal-hyprland — Hyprland portal backend" "xdg-desktop-portal-gtk — GTK portal backend" "xdg-desktop-portal-wlr — wlroots portal backend (APT/alternative)" "waybar — status bar" "dunst — notification daemon" "fuzzel — application launcher" "grim — Wayland screenshot capture" "slurp — Wayland region selector" "hyprshot — Hyprland screenshot helper" "swappy — screenshot annotation tool" "wl-clipboard — Wayland clipboard commands" "wl-clip-persist — persist clipboard after source exits" "polkit/polkitd — privilege authorization service" "hyprpolkitagent — graphical polkit agent" "pcmanfm — graphical file manager" "gvfs — virtual filesystem and removable-device support" "xorg-xwayland/xwayland — X11 application compatibility")
+            defaults=(1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1)
             ;;
         network)
             title="Network and audio"
@@ -377,7 +372,7 @@ sync_selected_apps() {
     any_component_selected core_git core_fzf core_ripgrep core_fd core_bat core_jq core_eza core_zoxide core_lazygit core_expect core_openssh core_curl core_ca_certs core_libnotify core_worktrunk core_worktrunk_shell && set_app_selected core 1
     any_component_selected nvim_editor nvim_prettier && set_app_selected nvim 1
     any_component_selected terminal_wezterm terminal_ghostty && set_app_selected terminals 1
-    any_component_selected desktop_hyprland desktop_hyprlock desktop_hyprpaper desktop_hypridle desktop_hyprpicker desktop_hyprsunset desktop_xdg_portal_hyprland desktop_xdg_portal_gtk desktop_xdg_portal_wlr desktop_waybar desktop_dunst desktop_fuzzel desktop_grim desktop_slurp desktop_hyprshot desktop_swappy desktop_wl_clipboard desktop_wl_clip_persist desktop_polkit desktop_hyprpolkitagent desktop_pcmanfm desktop_gvfs desktop_xwayland desktop_autoraise desktop_aerospace desktop_karabiner && set_app_selected desktop 1
+    any_component_selected desktop_hyprland desktop_hyprlock desktop_hyprpaper desktop_hypridle desktop_hyprpicker desktop_hyprsunset desktop_xdg_portal_hyprland desktop_xdg_portal_gtk desktop_xdg_portal_wlr desktop_waybar desktop_dunst desktop_fuzzel desktop_grim desktop_slurp desktop_hyprshot desktop_swappy desktop_wl_clipboard desktop_wl_clip_persist desktop_polkit desktop_hyprpolkitagent desktop_pcmanfm desktop_gvfs desktop_xwayland && set_app_selected desktop 1
     any_component_selected network_networkmanager network_applet network_pipewire network_wireplumber network_pavucontrol network_brightnessctl network_playerctl network_tailscale network_firewalld && set_app_selected network 1
     any_component_selected fonts_jetbrains fonts_noto fonts_noto_emoji fonts_gtk3 fonts_gtk4 fonts_python_gobject fonts_adwaita_icons && set_app_selected fonts 1
     any_component_selected dev_base dev_pkgconf dev_libssl dev_rust dev_nodejs dev_npm dev_python dev_imagemagick dev_ffmpeg dev_bun dev_uv && set_app_selected development 1
@@ -453,33 +448,31 @@ resolve_selected_dependencies() {
 build_selected_packages() {
     PKGS_ARCH_SELECTED=()
     PKGS_APT_SELECTED=()
-    PKGS_MAC_SELECTED=()
-    CASKS_MAC_SELECTED=()
     NPM_GLOBALS_SELECTED=()
 
-    component_is_selected shell_zsh && { PKGS_ARCH_SELECTED+=(zsh); PKGS_APT_SELECTED+=(zsh); PKGS_MAC_SELECTED+=(zsh); }
+    component_is_selected shell_zsh && { PKGS_ARCH_SELECTED+=(zsh); PKGS_APT_SELECTED+=(zsh); }
 
-    component_is_selected core_git && { PKGS_ARCH_SELECTED+=(git); PKGS_APT_SELECTED+=(git); PKGS_MAC_SELECTED+=(git); }
-    component_is_selected core_fzf && { PKGS_ARCH_SELECTED+=(fzf); PKGS_APT_SELECTED+=(fzf); PKGS_MAC_SELECTED+=(fzf); }
-    component_is_selected core_ripgrep && { PKGS_ARCH_SELECTED+=(ripgrep); PKGS_APT_SELECTED+=(ripgrep); PKGS_MAC_SELECTED+=(ripgrep); }
-    component_is_selected core_fd && { PKGS_ARCH_SELECTED+=(fd); PKGS_APT_SELECTED+=(fd-find); PKGS_MAC_SELECTED+=(fd); }
-    component_is_selected core_bat && { PKGS_ARCH_SELECTED+=(bat); PKGS_APT_SELECTED+=(bat); PKGS_MAC_SELECTED+=(bat); }
-    component_is_selected core_jq && { PKGS_ARCH_SELECTED+=(jq); PKGS_APT_SELECTED+=(jq); PKGS_MAC_SELECTED+=(jq); }
-    component_is_selected core_eza && { PKGS_ARCH_SELECTED+=(eza); PKGS_APT_SELECTED+=(eza); PKGS_MAC_SELECTED+=(eza); }
-    component_is_selected core_zoxide && { PKGS_ARCH_SELECTED+=(zoxide); PKGS_APT_SELECTED+=(zoxide); PKGS_MAC_SELECTED+=(zoxide); }
-    component_is_selected core_lazygit && { PKGS_ARCH_SELECTED+=(lazygit); PKGS_APT_SELECTED+=(lazygit); PKGS_MAC_SELECTED+=(lazygit); }
-    component_is_selected core_expect && { PKGS_ARCH_SELECTED+=(expect); PKGS_APT_SELECTED+=(expect); PKGS_MAC_SELECTED+=(expect); }
-    component_is_selected core_openssh && { PKGS_ARCH_SELECTED+=(openssh); PKGS_APT_SELECTED+=(openssh-client); PKGS_MAC_SELECTED+=(openssh); }
+    component_is_selected core_git && { PKGS_ARCH_SELECTED+=(git); PKGS_APT_SELECTED+=(git); }
+    component_is_selected core_fzf && { PKGS_ARCH_SELECTED+=(fzf); PKGS_APT_SELECTED+=(fzf); }
+    component_is_selected core_ripgrep && { PKGS_ARCH_SELECTED+=(ripgrep); PKGS_APT_SELECTED+=(ripgrep); }
+    component_is_selected core_fd && { PKGS_ARCH_SELECTED+=(fd); PKGS_APT_SELECTED+=(fd-find); }
+    component_is_selected core_bat && { PKGS_ARCH_SELECTED+=(bat); PKGS_APT_SELECTED+=(bat); }
+    component_is_selected core_jq && { PKGS_ARCH_SELECTED+=(jq); PKGS_APT_SELECTED+=(jq); }
+    component_is_selected core_eza && { PKGS_ARCH_SELECTED+=(eza); PKGS_APT_SELECTED+=(eza); }
+    component_is_selected core_zoxide && { PKGS_ARCH_SELECTED+=(zoxide); PKGS_APT_SELECTED+=(zoxide); }
+    component_is_selected core_lazygit && { PKGS_ARCH_SELECTED+=(lazygit); PKGS_APT_SELECTED+=(lazygit); }
+    component_is_selected core_expect && { PKGS_ARCH_SELECTED+=(expect); PKGS_APT_SELECTED+=(expect); }
+    component_is_selected core_openssh && { PKGS_ARCH_SELECTED+=(openssh); PKGS_APT_SELECTED+=(openssh-client); }
     component_is_selected core_curl && { PKGS_ARCH_SELECTED+=(curl); PKGS_APT_SELECTED+=(curl); }
     component_is_selected core_ca_certs && { PKGS_ARCH_SELECTED+=(ca-certificates); PKGS_APT_SELECTED+=(ca-certificates); }
     component_is_selected core_libnotify && { PKGS_ARCH_SELECTED+=(libnotify); PKGS_APT_SELECTED+=(libnotify-bin); }
-    component_is_selected core_worktrunk && { PKGS_ARCH_SELECTED+=(worktrunk); PKGS_MAC_SELECTED+=(worktrunk); }
+    component_is_selected core_worktrunk && { PKGS_ARCH_SELECTED+=(worktrunk); }
 
-    component_is_selected nvim_editor && { PKGS_ARCH_SELECTED+=(neovim); PKGS_APT_SELECTED+=(neovim); PKGS_MAC_SELECTED+=(neovim); }
+    component_is_selected nvim_editor && { PKGS_ARCH_SELECTED+=(neovim); PKGS_APT_SELECTED+=(neovim); }
     component_is_selected nvim_prettier && NPM_GLOBALS_SELECTED+=(prettier)
 
-    component_is_selected terminal_wezterm && { PKGS_ARCH_SELECTED+=(wezterm); PKGS_APT_SELECTED+=(wezterm); CASKS_MAC_SELECTED+=(wezterm); }
-    component_is_selected terminal_ghostty && { PKGS_ARCH_SELECTED+=(ghostty); PKGS_APT_SELECTED+=(ghostty); CASKS_MAC_SELECTED+=(ghostty); }
+    component_is_selected terminal_wezterm && { PKGS_ARCH_SELECTED+=(wezterm); PKGS_APT_SELECTED+=(wezterm); }
+    component_is_selected terminal_ghostty && { PKGS_ARCH_SELECTED+=(ghostty); PKGS_APT_SELECTED+=(ghostty); }
 
     component_is_selected desktop_hyprland && { PKGS_ARCH_SELECTED+=(hyprland); PKGS_APT_SELECTED+=(hyprland); }
     component_is_selected desktop_hyprlock && { PKGS_ARCH_SELECTED+=(hyprlock); PKGS_APT_SELECTED+=(hyprlock); }
@@ -505,9 +498,6 @@ build_selected_packages() {
     component_is_selected desktop_gvfs && { PKGS_ARCH_SELECTED+=(gvfs); PKGS_APT_SELECTED+=(gvfs); }
     component_is_selected desktop_xwayland && [[ $OS == arch ]] && PKGS_ARCH_SELECTED+=(xorg-xwayland)
     component_is_selected desktop_xwayland && [[ $OS == apt ]] && PKGS_APT_SELECTED+=(xwayland)
-    component_is_selected desktop_autoraise && [[ $OS == macos ]] && CASKS_MAC_SELECTED+=(dimentium/autoraise/autoraiseapp)
-    component_is_selected desktop_aerospace && [[ $OS == macos ]] && CASKS_MAC_SELECTED+=(nikitabobko/tap/aerospace)
-    component_is_selected desktop_karabiner && [[ $OS == macos ]] && CASKS_MAC_SELECTED+=(karabiner-elements)
 
     component_is_selected network_networkmanager && { PKGS_ARCH_SELECTED+=(networkmanager); PKGS_APT_SELECTED+=(network-manager); }
     component_is_selected network_applet && { PKGS_ARCH_SELECTED+=(network-manager-applet); PKGS_APT_SELECTED+=(network-manager-gnome); }
@@ -516,10 +506,10 @@ build_selected_packages() {
     component_is_selected network_pavucontrol && { PKGS_ARCH_SELECTED+=(pavucontrol); PKGS_APT_SELECTED+=(pavucontrol); }
     component_is_selected network_brightnessctl && { PKGS_ARCH_SELECTED+=(brightnessctl); PKGS_APT_SELECTED+=(brightnessctl); }
     component_is_selected network_playerctl && { PKGS_ARCH_SELECTED+=(playerctl); PKGS_APT_SELECTED+=(playerctl); }
-    component_is_selected network_tailscale && { PKGS_ARCH_SELECTED+=(tailscale); PKGS_APT_SELECTED+=(tailscale); PKGS_MAC_SELECTED+=(tailscale); }
+    component_is_selected network_tailscale && { PKGS_ARCH_SELECTED+=(tailscale); PKGS_APT_SELECTED+=(tailscale); }
     component_is_selected network_firewalld && { PKGS_ARCH_SELECTED+=(firewalld); PKGS_APT_SELECTED+=(firewalld); }
 
-    component_is_selected fonts_jetbrains && { PKGS_ARCH_SELECTED+=(ttf-jetbrains-mono-nerd); PKGS_APT_SELECTED+=(fonts-jetbrains-mono); CASKS_MAC_SELECTED+=(font-jetbrains-mono-nerd-font); }
+    component_is_selected fonts_jetbrains && { PKGS_ARCH_SELECTED+=(ttf-jetbrains-mono-nerd); PKGS_APT_SELECTED+=(fonts-jetbrains-mono); }
     component_is_selected fonts_noto && { PKGS_ARCH_SELECTED+=(noto-fonts); PKGS_APT_SELECTED+=(fonts-noto); }
     component_is_selected fonts_noto_emoji && { PKGS_ARCH_SELECTED+=(noto-fonts-emoji); PKGS_APT_SELECTED+=(fonts-noto-color-emoji); }
     component_is_selected fonts_gtk3 && { PKGS_ARCH_SELECTED+=(gtk3); PKGS_APT_SELECTED+=(libgtk-3-0); }
@@ -528,16 +518,15 @@ build_selected_packages() {
     component_is_selected fonts_adwaita_icons && { PKGS_ARCH_SELECTED+=(adwaita-icon-theme); PKGS_APT_SELECTED+=(adwaita-icon-theme); }
 
     component_is_selected dev_base && { PKGS_ARCH_SELECTED+=(base-devel); PKGS_APT_SELECTED+=(build-essential); }
-    component_is_selected dev_pkgconf && { PKGS_ARCH_SELECTED+=(pkgconf); PKGS_APT_SELECTED+=(pkg-config); PKGS_MAC_SELECTED+=(pkg-config); }
+    component_is_selected dev_pkgconf && { PKGS_ARCH_SELECTED+=(pkgconf); PKGS_APT_SELECTED+=(pkg-config); }
     component_is_selected dev_libssl && PKGS_APT_SELECTED+=(libssl-dev)
-    component_is_selected dev_nodejs && { PKGS_ARCH_SELECTED+=(nodejs); PKGS_APT_SELECTED+=(nodejs); PKGS_MAC_SELECTED+=(node); }
+    component_is_selected dev_nodejs && { PKGS_ARCH_SELECTED+=(nodejs); PKGS_APT_SELECTED+=(nodejs); }
     component_is_selected dev_npm && { PKGS_ARCH_SELECTED+=(npm); PKGS_APT_SELECTED+=(npm); }
-    component_is_selected dev_python && { PKGS_ARCH_SELECTED+=(python); PKGS_APT_SELECTED+=(python3); PKGS_MAC_SELECTED+=(python); }
-    component_is_selected dev_imagemagick && { PKGS_ARCH_SELECTED+=(imagemagick); PKGS_APT_SELECTED+=(imagemagick); PKGS_MAC_SELECTED+=(imagemagick); }
-    component_is_selected dev_ffmpeg && { PKGS_ARCH_SELECTED+=(ffmpeg); PKGS_APT_SELECTED+=(ffmpeg); PKGS_MAC_SELECTED+=(ffmpeg); }
+    component_is_selected dev_python && { PKGS_ARCH_SELECTED+=(python); PKGS_APT_SELECTED+=(python3); }
+    component_is_selected dev_imagemagick && { PKGS_ARCH_SELECTED+=(imagemagick); PKGS_APT_SELECTED+=(imagemagick); }
+    component_is_selected dev_ffmpeg && { PKGS_ARCH_SELECTED+=(ffmpeg); PKGS_APT_SELECTED+=(ffmpeg); }
 
-    component_is_selected tuxedo_binary && [[ $OS == macos ]] && PKGS_MAC_SELECTED+=(tuxedo)
-    component_is_selected go_binary && { PKGS_ARCH_SELECTED+=(go); PKGS_APT_SELECTED+=(golang-go); PKGS_MAC_SELECTED+=(go); }
+    component_is_selected go_binary && { PKGS_ARCH_SELECTED+=(go); PKGS_APT_SELECTED+=(golang-go); }
 
     return 0
 }
@@ -612,57 +601,6 @@ install_packages_apt() {
     fi
 }
 
-load_brew() {
-    command -v brew >/dev/null 2>&1 && return 0
-    local candidate
-    for candidate in /opt/homebrew/bin/brew /usr/local/bin/brew /home/linuxbrew/.linuxbrew/bin/brew; do
-        if [[ -x $candidate ]]; then
-            eval "$(\"$candidate\" shellenv)"
-            return 0
-        fi
-    done
-    return 1
-}
-
-install_packages_mac() {
-    load_brew || true
-    if ! command -v brew &>/dev/null; then
-        say "bootstrapping Homebrew"
-        run '/bin/bash -c "$(curl -fsSL https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh)"'
-        load_brew || true
-    fi
-    if ! command -v brew &>/dev/null; then
-        warn "Homebrew is unavailable; skipping macOS package installation"
-        return
-    fi
-    say "installing brew packages"
-    local failed=()
-    if (( ${#PKGS_MAC_SELECTED[@]} )); then
-        for p in "${PKGS_MAC_SELECTED[@]}"; do
-            if brew list --formula "$p" &>/dev/null; then
-                ok "already installed: $p"
-            elif ! run "brew install --quiet $p"; then
-                warn "brew formula failed: $p (skipping)"
-                failed+=("$p")
-            fi
-        done
-    fi
-    if [[ ${#CASKS_MAC_SELECTED[@]} -gt 0 ]]; then
-        say "installing brew casks (fonts and host applications)"
-        for c in "${CASKS_MAC_SELECTED[@]}"; do
-            if brew list --cask "$c" &>/dev/null; then
-                ok "already installed: $c"
-            elif ! run "brew install --quiet --cask $c"; then
-                warn "brew cask failed: $c (skipping)"
-                failed+=("$c (cask)")
-            fi
-        done
-    fi
-    if [[ ${#failed[@]} -gt 0 ]]; then
-        warn "brew items that need manual attention: ${failed[*]}"
-    fi
-}
-
 # =============================================================================
 # 2. Toolchains (Rust / Node / Python / Go / Bun)
 # =============================================================================
@@ -701,7 +639,7 @@ install_toolchains() {
         else ok "uv already present"; fi
     fi
 
-    if component_is_selected cast_catt && [[ $OS != macos ]] && ! command -v catt &>/dev/null; then
+    if component_is_selected cast_catt && ! command -v catt &>/dev/null; then
         say "installing catt (Google Cast CLI)"
         run "uv tool install catt"
     fi
@@ -730,7 +668,7 @@ install_toolchains() {
         warn "npm is unavailable; skipping npm globals"
     fi
 
-    if component_is_selected tuxedo_binary && [[ $OS != macos ]] && ! command -v tuxedo &>/dev/null; then
+    if component_is_selected tuxedo_binary && ! command -v tuxedo &>/dev/null; then
         say "installing tuxedo from git (cargo)"
         run "cargo install --git https://github.com/webstonehq/tuxedo"
     fi
@@ -783,7 +721,7 @@ link() {
 setup_symlinks() {
     step "symlinks: root-level files"
     # Link only the configuration belonging to the selected applications.
-    if app_is_selected desktop && [[ $OS != macos ]]; then
+    if app_is_selected desktop; then
         link "$DOTS/.gtkrc-2.0"          "$HOME/.gtkrc-2.0"
         link "$DOTS/mimeapps.list"       "$HOME/.config/mimeapps.list"
     fi
@@ -798,9 +736,6 @@ setup_symlinks() {
     # Link selected configuration directories; runtime state stays outside git.
     # opencode is intentionally excluded — the live version is a dev tree
     # with node_modules, not something to check in.
-    #
-    # Split by OS so a Mac doesn't get dead Wayland symlinks and Linux doesn't
-    # get dead aerospace/karabiner symlinks.
     local -a dirs=()
     component_is_selected core_git && dirs+=(git)
     component_is_selected nvim_editor && dirs+=(nvim)
@@ -816,12 +751,7 @@ setup_symlinks() {
     # .gitignore keeps only the personal config.
     component_is_selected herdr_config && dirs+=(herdr herdr-app herdr-core)
     component_is_selected herdr_resume && dirs+=(herdr-resume)
-    if [[ $OS == macos ]]; then
-        # macOS window manager + key remapper
-        if any_component_selected desktop_autoraise desktop_aerospace desktop_karabiner; then
-            dirs+=(AutoRaise aerospace karabiner)
-        fi
-    elif app_is_selected desktop; then
+    if app_is_selected desktop; then
         # Linux/Wayland desktop
         dirs+=(fuzzel hypr waybar)
         [[ -d "$DOTS/.config/dunst" ]] && dirs+=(dunst)
@@ -842,7 +772,7 @@ setup_symlinks() {
 
     # active.ini is intentionally ignored because it is generated from a
     # preset. Seed it after linking so a fresh checkout has a working fuzzel.
-    if app_is_selected desktop && [[ $OS != macos && -x "$DOTS/.config/scripts/desktop/fuzzel_theme.sh" ]]; then
+    if app_is_selected desktop && [[ -x "$DOTS/.config/scripts/desktop/fuzzel_theme.sh" ]]; then
         run "\"$DOTS/.config/scripts/desktop/fuzzel_theme.sh\" gruvbox-dark"
     fi
 
@@ -884,7 +814,7 @@ setup_pi_agent() {
 setup_herdr() {
     if ! component_is_selected herdr_resume; then
         ok "herdr-resume not selected"
-    elif [[ $OS == macos ]] || ! command -v systemctl >/dev/null 2>&1; then
+    elif ! command -v systemctl >/dev/null 2>&1; then
         warn "herdr-resume needs systemd user services; skipping its login service"
     else
         run "\"$DOTS/.config/herdr-resume/herdr-resume\" install"
@@ -1000,9 +930,8 @@ set_default_shell() {
         return
     fi
     say "setting zsh ($zsh_bin) as the default shell"
-    # macOS ships zsh as a supported login shell; Linux may need it
-    # registered before chsh accepts it.
-    if [[ $OS != macos ]] && ! grep -qxF "$zsh_bin" /etc/shells; then
+    # chsh only accepts shells registered in /etc/shells.
+    if ! grep -qxF "$zsh_bin" /etc/shells; then
         run "echo \"$zsh_bin\" | sudo tee -a /etc/shells"
     fi
     run "chsh -s \"$zsh_bin\""
@@ -1047,8 +976,7 @@ uninstall_symlinks() {
         network=1
     fi
     if (( desktop || network )) || component_is_selected cast_catt; then dirs+=(scripts); fi
-    if [[ $OS == macos ]] && (( desktop )); then dirs+=(AutoRaise aerospace karabiner); fi
-    if [[ $OS != macos ]] && (( desktop )); then dirs+=(fuzzel hypr waybar dunst); fi
+    if (( desktop )); then dirs+=(fuzzel hypr waybar dunst); fi
 
     local d
     # Bash 3.2 treats an empty local array as unset under `set -u`.
@@ -1161,25 +1089,6 @@ uninstall_packages_apt() {
     fi
 }
 
-uninstall_packages_mac() {
-    load_brew || true
-    if ! command -v brew >/dev/null 2>&1; then
-        warn "Homebrew is unavailable; skipping package removal"
-        return
-    fi
-    local p c
-    if (( ${#PKGS_MAC_SELECTED[@]} )); then
-        for p in "${PKGS_MAC_SELECTED[@]}"; do
-            brew list --formula "$p" &>/dev/null && run "brew uninstall --quiet $p"
-        done
-    fi
-    if (( ${#CASKS_MAC_SELECTED[@]} )); then
-        for c in "${CASKS_MAC_SELECTED[@]}"; do
-            brew list --cask "$c" &>/dev/null && run "brew uninstall --quiet --cask $c"
-        done
-    fi
-}
-
 uninstall_selected() {
     step "uninstall: managed symlinks and integrations"
     # Remove Worktrunk's shell hook before unlinking the managed shell files.
@@ -1195,7 +1104,6 @@ uninstall_selected() {
         case $OS in
             arch) uninstall_packages_arch ;;
             apt) uninstall_packages_apt ;;
-            macos) uninstall_packages_mac ;;
         esac
     fi
 }
@@ -1232,7 +1140,7 @@ EOF
 # =============================================================================
 main() {
     # Symlinks run FIRST: they're fast, safe, and the whole point of the repo.
-    # Package/toolchain installs are slow and fragile (network, brew/pacman
+    # Package/toolchain installs are slow and fragile (network, pacman/apt
     # hiccups, Ctrl-C). With `set -e` a failure there used to abort the script
     # before symlinks ever ran, leaving ~/.config unlinked. Doing links first
     # guarantees configs are in place regardless of what happens later.
@@ -1269,7 +1177,6 @@ main() {
         case $OS in
             arch)  install_packages_arch ;;
             apt)   install_packages_apt ;;
-            macos) install_packages_mac ;;
         esac
     fi
 

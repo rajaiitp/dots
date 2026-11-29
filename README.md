@@ -10,7 +10,7 @@ Tracked configuration:
   `herdr-core` worker templates, and `herdr-resume` (resumes agents after a
   reboot)
 - Git
-- Aerospace, Karabiner, and Tuxedo placeholders for cross-platform use
+- Tuxedo placeholder
 
 Run `./install.sh` to back up conflicting files and link this repository into
 `$HOME` and `~/.config`.
