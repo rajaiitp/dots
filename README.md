@@ -6,6 +6,9 @@ Tracked configuration:
 
 - Hyprland and Omarchy shell
 - Neovim (`vim.pack`), tuios, WezTerm, and Zsh
+- Herdr: `herdr` config, `herdr-app` keys/settings/own layouts and mods,
+  `herdr-core` worker templates, and `herdr-resume` (resumes agents after a
+  reboot)
 - Git
 - Aerospace, Karabiner, and Tuxedo placeholders for cross-platform use
 

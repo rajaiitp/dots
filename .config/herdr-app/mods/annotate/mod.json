@@ -1,0 +1,6 @@
+{
+  "place": "none",
+  "title": "Annotate",
+  "overlay": { "kind": "popup", "at": "top", "offset": 40, "width": 380, "height": 204 },
+  "link_handlers": [{ "kind": "file", "pattern": "(?i)\\.(md|markdown|mdx)$" }]
+}

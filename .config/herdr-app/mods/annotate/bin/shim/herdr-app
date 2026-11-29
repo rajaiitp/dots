@@ -1,0 +1,20 @@
+#!/bin/sh
+# Stand-in for herdr-app, first on PATH only while annotate-tab runs plannotator-tui.
+# `do terminal.keep --terminal T --place right|down` becomes a new tab (renamed to
+# $ANNOTATE_TAB_NAME); everything else goes to the real herdr-app unchanged. Its stdout and
+# exit code are passed back, since the launcher retries on "no running terminal".
+self=$(cd "$(dirname "$0")" && pwd)
+PATH=$(printf '%s' "$PATH" | tr ':' '\n' | grep -vxF "$self" | paste -sd: -)
+export PATH
+
+if [ "$1" = do ] && [ "$2" = terminal.keep ] && [ "$3" = --terminal ] && [ "$5" = --place ]; then
+  out=$(herdr-app do terminal.keep --terminal "$4" --place tab)
+  rc=$?
+  printf '%s\n' "$out"
+  if [ "$rc" -eq 0 ] && [ -n "$ANNOTATE_TAB_NAME" ]; then
+    tab=$(printf '%s' "$out" | sed -n 's/.*"tab": *"\([^"]*\)".*/\1/p' | head -n 1)
+    [ -n "$tab" ] && herdr-app do tab.rename --id "$tab" --name "$ANNOTATE_TAB_NAME" >/dev/null 2>&1
+  fi
+  exit "$rc"
+fi
+exec herdr-app "$@"

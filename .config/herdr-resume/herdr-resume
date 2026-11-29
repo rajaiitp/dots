@@ -1,0 +1,81 @@
+#!/usr/bin/env bash
+# Resume agents in Herdr terminals after a reboot.
+#
+# A reboot keeps every Herdr terminal but swaps its program for a fresh shell.
+# Agents record how to resume themselves in the terminal's `resume` label
+# (Pi does it in ~/.pi/agent/extensions/herdr-resume.ts) and labels survive.
+# This types that command into each terminal that is back to a bare shell.
+#
+#   herdr-resume            resume now
+#   herdr-resume --wait     wait for Herdr's core to start, then resume
+#   herdr-resume install    run `--wait` at every login (systemd user service)
+#   herdr-resume uninstall
+#
+# Any agent can use it: `hc label "$HC_TERMINAL_ID" resume='claude --continue'`.
+set -euo pipefail
+
+unit=herdr-resume.service
+self=$(readlink -f "${BASH_SOURCE[0]}")
+
+case ${1:-} in
+    install)
+        mkdir -p ~/.config/systemd/user
+        cat >~/.config/systemd/user/$unit <<EOF
+[Unit]
+Description=Resume agents in Herdr terminals after a reboot
+
+[Service]
+ExecStart=$self --wait
+
+[Install]
+WantedBy=default.target
+EOF
+        systemctl --user daemon-reload
+        systemctl --user enable --now $unit
+        exit
+        ;;
+    uninstall)
+        systemctl --user disable --now $unit || true
+        rm -f ~/.config/systemd/user/$unit
+        systemctl --user daemon-reload
+        exit
+        ;;
+esac
+
+# Run from inside a Herdr terminal, hc would tag sends with <hc from="tN">,
+# which a shell can't parse. Send as nobody.
+unset HC_TERMINAL_ID HC_SCOPE
+
+if [[ ${1:-} == --wait ]]; then
+    # The core starts with the Herdr app, which may open long after login.
+    # Test the socket first: other hc commands would start the core themselves.
+    sock="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/herdr-core/default.sock"
+    until [[ -S $sock ]] && hc ls >/dev/null 2>&1; do sleep 5; done
+    sleep 5 # the core is giving its lost terminals their shells
+fi
+
+resumed=()
+for t in $(hc ls --json | jq -r '.terminals[] | select(.state == "live") | .address'); do
+    info=$(hc get "$t" --json) || continue
+    cmd=$(jq -r 'select(.keep) | .labels.resume // empty' <<<"$info")
+    [[ -n $cmd ]] || continue
+
+    # Only a bare shell needs its agent back; anything else is still running.
+    case $(jq -r '.foreground.name // empty' <<<"$info") in
+        zsh | bash | fish | sh | dash | nu) ;;
+        *) continue ;;
+    esac
+
+    # Give a brand-new shell a moment to draw its prompt before typing into it.
+    pid=$(jq -r '.foreground.pid' <<<"$info")
+    while (($(ps -o etimes= -p "$pid" 2>/dev/null || echo 9) < 1)); do sleep 0.3; done
+
+    if hc send "$t" "$cmd" >/dev/null; then
+        resumed+=("$(jq -r '.labels.where // .address' <<<"$info")")
+    fi
+done
+
+if ((${#resumed[@]})); then
+    printf 'resumed: %s\n' "${resumed[@]}"
+    notify-send -a Herdr "Resumed ${#resumed[@]} agent(s)" "$(printf '%s\n' "${resumed[@]}")" 2>/dev/null || true
+fi

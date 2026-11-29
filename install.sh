@@ -20,10 +20,11 @@
 #      on macOS); bootstrap yay when needed
 #   4. Install language toolchains (rustup, node/bun, uv)
 #   5. Delegate to .pi/install.sh for the pi agent
-#   6. Build tuios and install its native Pi integration
-#   7. Build and install the custom tuicr fork
-#   8. Install Zimfw and set Zsh as the default shell when selected
-#   9. Print a summary of anything that needs manual follow-up
+#   6. Enable herdr-resume's login service
+#   7. Build tuios and install its native Pi integration
+#   8. Build and install the custom tuicr fork
+#   9. Install Zimfw and set Zsh as the default shell when selected
+#  10. Print a summary of anything that needs manual follow-up
 #
 # Existing config conflicts are backed up automatically with timestamps.
 # The only interactive choices are the application/component checklists.
@@ -49,7 +50,7 @@ for arg in "$@"; do
         --tui) TUI_MODE=1 ;;
         --uninstall) UNINSTALL=1 ;;
         --help|-h)
-            grep -E '^#( |$)' "$0" | sed 's/^# \{0,1\}//' | head -25
+            grep -E '^#( |$)' "$0" | sed 's/^# \{0,1\}//' | head -26
             exit 0
             ;;
         *) echo "unknown flag: $arg (use --help)"; exit 1 ;;
@@ -108,7 +109,7 @@ say "detected OS: ${BOLD}$OS${RESET}, dotfiles at ${BOLD}$DOTS${RESET}"
 # These are non-selectable headers. Each header presents exact package/tool
 # entries in its own checklist.
 declare -a APP_KEYS=(
-    shell core nvim terminals desktop network fonts development tuios pi tuicr tuxedo go cast
+    shell core nvim terminals desktop network fonts development tuios pi herdr tuicr tuxedo go cast
 )
 # Indexed state keeps the installer compatible with the Bash 3.2 shipped by
 # older macOS releases; do not require associative arrays or namerefs here.
@@ -332,6 +333,12 @@ select_subselections() {
             labels=("Pi configuration — native tuios tool, handoffs, settings and skills" "@eko24ive/pi-ask — approval/requirements UI" "@hypabolic/pi-hypa — Hypa-compressed tools" "@juicesharp/rpiv-todo — todo integration" "@mystilleef/pi-subagent — subagent support" "@yeliu84/pi-model-router — model routing" "pi-observational-memory — persistent observations" "pi-powerline-footer — powerline status footer" "pi-quota-status — quota/status display" "pi-web-access — web access extension")
             defaults=(1 1 1 1 1 1 1 1 1 1)
             ;;
+        herdr)
+            title="Herdr"
+            keys=(herdr_config herdr_resume)
+            labels=("Herdr configuration — link the herdr, herdr-app and herdr-core config folders" "herdr-resume — resume agents in Herdr terminals after a reboot (systemd user service)")
+            defaults=(1 1)
+            ;;
         tuicr)
             title="tuicr review tool"
             keys=(tuicr_binary tuicr_skill)
@@ -376,6 +383,7 @@ sync_selected_apps() {
     any_component_selected dev_base dev_pkgconf dev_libssl dev_rust dev_nodejs dev_npm dev_python dev_imagemagick dev_ffmpeg dev_bun dev_uv && set_app_selected development 1
     any_component_selected tuios_binary tuios_config tuios_pi_integration && set_app_selected tuios 1
     any_component_selected pi_agent pi_ext_pi_ask pi_ext_hypa pi_ext_rpiv_todo pi_ext_pi_subagent pi_ext_pi_model_router pi_ext_observational_memory pi_ext_powerline_footer pi_ext_quota_status pi_ext_web_access && set_app_selected pi 1
+    any_component_selected herdr_config herdr_resume && set_app_selected herdr 1
     any_component_selected tuicr_binary tuicr_skill && set_app_selected tuicr 1
     any_component_selected tuxedo_binary && set_app_selected tuxedo 1
     any_component_selected go_binary && set_app_selected go 1
@@ -804,6 +812,10 @@ setup_symlinks() {
     component_is_selected terminal_wezterm && dirs+=(wezterm)
     component_is_selected terminal_ghostty && dirs+=(ghostty)
     component_is_selected shell_zsh && dirs+=(zsh)
+    # Herdr's folders also hold its sockets and app-written state;
+    # .gitignore keeps only the personal config.
+    component_is_selected herdr_config && dirs+=(herdr herdr-app herdr-core)
+    component_is_selected herdr_resume && dirs+=(herdr-resume)
     if [[ $OS == macos ]]; then
         # macOS window manager + key remapper
         if any_component_selected desktop_autoraise desktop_aerospace desktop_karabiner; then
@@ -862,6 +874,27 @@ setup_pi_agent() {
             run "PI_SKIP_NPM=1 PI_NPM_PACKAGES=\"${pi_packages[*]}\" \"$DOTS/.pi/install.sh\""
         fi
     fi
+}
+
+# =============================================================================
+# 7. Herdr: resume agents after a reboot
+# =============================================================================
+# herdr-resume writes and enables its own systemd user unit, pointing at the
+# script in this repository.
+setup_herdr() {
+    if ! component_is_selected herdr_resume; then
+        ok "herdr-resume not selected"
+    elif [[ $OS == macos ]] || ! command -v systemctl >/dev/null 2>&1; then
+        warn "herdr-resume needs systemd user services; skipping its login service"
+    else
+        run "\"$DOTS/.config/herdr-resume/herdr-resume\" install"
+    fi
+}
+
+uninstall_herdr() {
+    component_is_selected herdr_resume || return 0
+    [[ -f "$HOME/.config/systemd/user/herdr-resume.service" ]] || return 0
+    run "\"$DOTS/.config/herdr-resume/herdr-resume\" uninstall"
 }
 
 # =============================================================================
@@ -1008,6 +1041,8 @@ uninstall_symlinks() {
     component_is_selected shell_zsh && dirs+=(zsh)
     component_is_selected tuicr_skill && dirs+=(tuicr)
     component_is_selected tuios_config && dirs+=(tuios)
+    component_is_selected herdr_config && dirs+=(herdr herdr-app herdr-core)
+    component_is_selected herdr_resume && dirs+=(herdr-resume)
     if app_is_selected network; then
         network=1
     fi
@@ -1150,6 +1185,7 @@ uninstall_selected() {
     # Remove Worktrunk's shell hook before unlinking the managed shell files.
     uninstall_worktrunk
     uninstall_tuios
+    uninstall_herdr
     uninstall_symlinks
     uninstall_external_tools
     if [[ $NO_PKGS -eq 1 ]]; then
@@ -1252,13 +1288,16 @@ main() {
     step "5. pi agent"
     setup_pi_agent
 
-    step "6. tuios and native integrations"
+    step "6. Herdr agent resume"
+    setup_herdr
+
+    step "7. tuios and native integrations"
     setup_tuios
 
-    step "7. tuicr (custom fork)"
+    step "8. tuicr (custom fork)"
     setup_tuicr
 
-    step "8. Zsh migration and default shell"
+    step "9. Zsh migration and default shell"
     if ! component_is_selected shell_zsh && ! component_is_selected shell_zimfw && ! component_is_selected shell_default; then
         warn "No shell components were selected; skipping shell setup"
     elif [[ $NO_PKGS -eq 1 ]]; then

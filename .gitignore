@@ -30,6 +30,53 @@ scripts/extras/
 .pi/agent/models-store.json
 .pi/agent/extensions/permission-gate.ts
 
+# --- Herdr: the folders are linked whole; git keeps only personal config ---
+# herdr: logs, sockets and saved sessions.
+.config/herdr/*.log
+.config/herdr/*.sock
+.config/herdr/*.sock.*
+.config/herdr/.plugins.lock
+.config/herdr/session.json
+.config/herdr/session-snapshots/
+# herdr-app: keys, settings, programs, own layouts and own mods. Herdr writes
+# everything else, and restores its shipped layouts and mods on every start.
+.config/herdr-app/*
+!.config/herdr-app/keys.json
+!.config/herdr-app/settings.json
+!.config/herdr-app/programs.json
+!.config/herdr-app/layouts/
+!.config/herdr-app/mods/
+.config/herdr-app/layouts/.state/
+.config/herdr-app/layouts/main.json
+.config/herdr-app/layouts/terminals.json
+.config/herdr-app/layouts/win98.*
+.config/herdr-app/mods/agents/
+.config/herdr-app/mods/changes/
+.config/herdr-app/mods/confirm/
+.config/herdr-app/mods/files/
+.config/herdr-app/mods/help/
+.config/herdr-app/mods/machine-add/
+.config/herdr-app/mods/menu/
+.config/herdr-app/mods/new-menu/
+.config/herdr-app/mods/pane/
+.config/herdr-app/mods/peek/
+.config/herdr-app/mods/picker/
+.config/herdr-app/mods/prompt/
+.config/herdr-app/mods/spaces/
+.config/herdr-app/mods/tabs/
+.config/herdr-app/mods/terminals-bar/
+.config/herdr-app/mods/terminals-pane/
+.config/herdr-app/mods/toast/
+.config/herdr-app/mods/win98/
+.config/herdr-app/mods/workspace-chrome/
+.config/herdr-app/mods/workspace-status/
+.config/herdr-app/mods/worktree/
+# Typings Herdr copies into each mod (800 KB apiece).
+.config/herdr-app/mods/*/gpui-kit.d.ts
+.config/herdr-app/**/*.error
+.config/herdr-app/**/*.reset-*
+.config/herdr-app/**/*.old-*
+
 # --- Generic backup/secret guards ---
 *.bak
 *.bak.*

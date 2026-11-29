@@ -1,0 +1,9 @@
+#!/bin/sh
+# annotate-tab <tab name> <plannotator-tui hc args...>
+# Runs plannotator-tui's herdr-core launcher in "split" placement with ./shim first on PATH.
+# The shim turns the launcher's `herdr-app do terminal.keep --place right` into a new tab
+# named <tab name>. The review's Send target (--terminal) is unchanged.
+dir=$(cd "$(dirname "$0")" && pwd)
+name=$1
+shift
+ANNOTATE_TAB_NAME=$name PATH="$dir/shim:$PATH" exec plannotator-tui hc "$@" --placement split
