@@ -1,0 +1,84 @@
+#!/usr/bin/env bash
+# qmd-view FILE.qmd: Quarto's live preview of FILE in a browser app window.
+# Quarto renders the file and renders it again on every save; the window
+# reloads by itself. Closing the window stops the preview. Opening a file that
+# is already being previewed focuses its window.
+# A failed render keeps the last good page and sends a notification.
+set -u
+
+file=$(realpath -- "${1:?usage: qmd-view FILE.qmd}") || exit 1
+
+# A file a project only includes (a paper's section) previews as the document
+# the project renders.
+inputs=$(quarto inspect "$(dirname -- "$file")" 2>/dev/null | jq -r '.files.input[]?')
+if [[ -n $inputs ]] && ! grep -qxF -- "$file" <<<"$inputs"; then
+    file=$(head -n 1 <<<"$inputs")
+fi
+dir=$(dirname -- "$file")
+cd -- "$dir" || exit 1
+
+note() { notify-send -a Quarto "$@"; }
+
+state=${XDG_RUNTIME_DIR:-/tmp}/qmd-view
+mkdir -p -- "$state"
+key=$state/$(printf '%s' "$file" | sha1sum | cut -c1-12)
+
+open_window() { [[ -s $key.window ]] && hyprctl clients -j | jq -e --arg a "$(<"$key.window")" 'any(.[]; .address == $a)' >/dev/null; }
+if open_window; then
+    hyprctl dispatch "hl.dsp.focus({ window = \"address:$(<"$key.window")\" })" >/dev/null
+    exit 0
+fi
+
+# Python cells run in the repository's .venv when it has one (it needs jupyter).
+root=$(git rev-parse --show-toplevel 2>/dev/null || pwd)
+if [[ -z ${QUARTO_PYTHON:-} && -x $root/.venv/bin/python ]]; then
+    export QUARTO_PYTHON=$root/.venv/bin/python
+fi
+
+# Quarto runs in its own process group: its launcher starts the real process
+# as a child, and stopping the preview has to stop both.
+setsid quarto preview "$file" --to html --no-browser >"$key.log" 2>&1 &
+preview=$!
+trap 'kill -- -"$preview" 2>/dev/null; pkill -P $$; rm -f -- "$key".*' EXIT
+
+note -t 4000 "Rendering ${file##*/}" "The preview opens when the first render is done."
+url=
+while kill -0 "$preview" 2>/dev/null; do
+    url=$(sed -n 's/\x1b\[[0-9;]*m//g; s/^Browse at //p' "$key.log" | head -n 1)
+    [[ -n $url ]] && break
+    sleep 0.5
+done
+if [[ -z $url ]]; then
+    note -u critical "Preview failed: ${file##*/}" "$(sed 's/\x1b\[[0-9;]*m//g' "$key.log" | grep -m 1 '^ERROR' || tail -n 3 "$key.log")"
+    exit 1
+fi
+
+# The app window's class names the host but not the port, so tell this
+# preview's window from others by its address.
+before=$(hyprctl clients -j | jq -c '[.[].address]')
+omarchy-launch-webapp "$url" >/dev/null 2>&1
+window=
+for _ in $(seq 60); do
+    window=$(hyprctl clients -j | jq -r --argjson before "$before" \
+        'first(.[] | select((.class | test("localhost")) and (.address as $a | $before | index($a) | not))) | .address // empty')
+    [[ -n $window ]] && break
+    sleep 0.25
+done
+if [[ -z $window ]]; then
+    note -u critical "Preview window didn't open: ${file##*/}" "$url"
+    exit 1
+fi
+printf '%s\n' "$window" >"$key.window"
+
+# Later renders: the page keeps the last good render, so report failures,
+# once per render (a failure prints several ERROR lines; the first says why).
+tail -n 0 -F -- "$key.log" 2>/dev/null | sed -u 's/\x1b\[[0-9;]*m//g' | grep --line-buffered '^ERROR:' |
+    while read -r line; do
+        (( SECONDS - ${last:--9} < 3 )) && continue
+        last=$SECONDS
+        note "Render failed: ${file##*/}" "${line#ERROR: }"
+    done &
+
+# Stop when the window closes. Hyprland reports addresses without the 0x.
+socat -U - "UNIX-CONNECT:$XDG_RUNTIME_DIR/hypr/$HYPRLAND_INSTANCE_SIGNATURE/.socket2.sock" |
+    grep -q -m 1 "^closewindow>>${window#0x}\$"
