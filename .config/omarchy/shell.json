@@ -11,7 +11,7 @@
     "layout": {
       "left": [
         {
-          "id": "omarchy.workspaces"
+          "id": "raja.workspaces"
         },
         {
           "id": "omarchy.spacer",
@@ -32,12 +32,8 @@
           "id": "omarchy.elsewhen",
           "cities": [
             {
-              "name": "Amsterdam",
-              "zone": "Europe/Amsterdam"
-            },
-            {
-              "name": "Dubai",
-              "zone": "Asia/Dubai"
+              "name": "Kolkata",
+              "zone": "Asia/Kolkata"
             },
             {
               "name": "Tokyo",
@@ -50,6 +46,10 @@
             {
               "name": "New York",
               "zone": "America/New_York"
+            },
+            {
+              "name": "London",
+              "zone": "Europe/London"
             }
           ]
         },
@@ -108,7 +108,10 @@
         {
           "id": "raja.monitor"
         }
-      ]
+      ],
+      "centerBegin": [],
+      "centerEnd": [],
+      "tray": []
     },
     "id": "raja.bar"
   },

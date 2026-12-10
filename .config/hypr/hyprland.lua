@@ -21,6 +21,7 @@ require("hypr.input")
 require("hypr.bindings")
 require("hypr.looknfeel")
 require("hypr.autostart")
+require("hypr.workspaces") -- 1-4 on the external monitor, the rest on the laptop
 
 -- Toggle config flags dynamically.
 require("default.hypr.toggles")
@@ -41,4 +42,58 @@ o.window({ tag = "pip" }, {
   size = { 376, 211 },
   move = { "(monitor_w-384)", "(monitor_h-219)" },
 })
+
+-- Unplugging a display can leave a workspace with no monitor: its number
+-- can't be switched to and its windows sit off-screen. Seen with a workspace
+-- holding only a pinned picture-in-picture video. Omarchy's own cleanup skips
+-- such workspaces, so once it has run, move them and any window left without
+-- a monitor onto the focused display, and bring floating ones into view.
+local function rescue_orphans()
+  local target = hl.get_active_monitor() or (hl.get_monitors() or {})[1]
+  if not target then
+    return
+  end
+
+  local moved = false
+  for _, workspace in ipairs(hl.get_workspaces() or {}) do
+    if workspace.id > 0 and not workspace.monitor then
+      hl.dispatch(hl.dsp.workspace.move({ workspace = tostring(workspace.id), monitor = target.name }))
+      moved = true
+    end
+  end
+
+  -- Monitor size is in pixels; windows are placed in scaled, unrotated units.
+  local width, height = target.width / target.scale, target.height / target.scale
+  if target.transform % 2 == 1 then
+    width, height = height, width
+  end
+  local function clamp(value, low, high)
+    return high < low and low or math.max(low, math.min(value, high))
+  end
+
+  for _, window in ipairs(hl.get_windows() or {}) do
+    if window.mapped and not window.monitor then
+      local selector = "address:" .. window.address
+      hl.dispatch(hl.dsp.window.move({ monitor = target.name, follow = false, window = selector }))
+      local placed = hl.get_window(selector)
+      if placed and placed.floating then
+        hl.dispatch(hl.dsp.window.move({
+          x = clamp(placed.at.x, target.x + 8, target.x + width - placed.size.x - 8),
+          y = clamp(placed.at.y, target.y + 8, target.y + height - placed.size.y - 8),
+          window = selector,
+        }))
+      end
+      moved = true
+    end
+  end
+
+  if moved and o.workspaces and o.workspaces.reconcile then
+    o.workspaces.reconcile()
+  end
+end
+
+hl.on("monitor.removed", function()
+  -- Omarchy reconciles 1 ms after the removal; run after it.
+  hl.timer(rescue_orphans, { type = "oneshot", timeout = 500 })
+end)
 -- o.window("qemu", { workspace = "5" })
