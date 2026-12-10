@@ -98,3 +98,6 @@ __pycache__/
 /done.txt
 /inbox.txt
 /inbox.txt.tuxedo-lock
+
+# pi runtime state
+.pi/agent/crashes.json
