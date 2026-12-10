@@ -34,8 +34,8 @@ c.content.default_encoding = "utf-8"
 # the window: Hyprland would then show the browser's hidden workspace as an
 # overlay. Showing it is the Herdr Browser tab's job (herdr-browser).
 c.new_instance_open_target = "tab-silent"
-c.url.start_pages = ["http://localhost:13380"]
-c.url.default_page = "http://localhost:13380"
+c.url.start_pages = ["https://www.google.com"]   # first page when the browser starts, and Ctrl+H / gh
+c.url.default_page = "https://www.google.com"    # new empty tabs (Ctrl+T)
 c.url.searchengines = {
     "DEFAULT": "https://duckduckgo.com/?q={}",
     "ddg": "https://duckduckgo.com/?q={}",
