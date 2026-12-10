@@ -1,0 +1,312 @@
+#!/usr/bin/env python3
+"""qbctl: drive the running qutebrowser from the command line (for agents and scripts).
+
+Talks to qutebrowser's IPC socket directly; page contents come back through the
+qbctl-dump userscript. Works whether or not the Herdr Browser tab is shown (a
+hidden qutebrowser keeps running). Starts qutebrowser if it isn't running.
+
+  qbctl open URL [-t]          open URL (in a new tab with -t), wait for it to load
+  qbctl read [--html] [--max N]
+                               the current page as JSON: url, title, text (or html path)
+  qbctl links [--max N]        visible links: text and href
+  qbctl js 'EXPR'              evaluate a JavaScript expression in the page, print it as JSON
+                               (a Promise is awaited; use --body for statements with return)
+  qbctl click 'CSS'            click the first element matching the selector
+  qbctl fill 'CSS' 'TEXT'      set a field's value (fires input/change)
+  qbctl key 'KEYS'             press keys in the page, qutebrowser syntax: 'hello', '<Return>'
+  qbctl wait [--timeout S]     wait until the page has finished loading
+  qbctl shot [FILE]            screenshot of the visible part of the page (PNG)
+  qbctl tabs                   the open tabs, with the current one marked
+  qbctl tab N                  switch to tab N (1-based)
+  qbctl cmd ':command' ...     run any qutebrowser command(s)
+
+Everything that changes a page (click, fill, key, open) does so in your real,
+logged-in browser: treat it like your own hands on the keyboard.
+"""
+
+from __future__ import annotations
+
+import argparse
+import glob
+import html
+import json
+import os
+import re
+import socket
+import subprocess
+import sys
+import tempfile
+import time
+import uuid
+from pathlib import Path
+
+OUT = Path(os.environ.get("XDG_CACHE_HOME", Path.home() / ".cache")) / "qbctl"
+RUNTIME = Path(os.environ.get("XDG_RUNTIME_DIR", f"/run/user/{os.getuid()}")) / "qutebrowser"
+SESSIONS = Path(os.environ.get("XDG_DATA_HOME", Path.home() / ".local/share")) / "qutebrowser/sessions"
+
+
+# ---------- talking to qutebrowser ----------
+
+def sockets() -> list[str]:
+    return sorted(glob.glob(str(RUNTIME / "ipc-*")), key=os.path.getmtime, reverse=True)
+
+
+def running() -> bool:
+    return subprocess.run(["pgrep", "-x", "qutebrowser"], capture_output=True).returncode == 0
+
+
+def ensure_running(timeout: float = 20) -> None:
+    if running() and sockets():
+        return
+    subprocess.Popen(["uwsm-app", "--", "qutebrowser"], start_new_session=True,
+                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    end = time.time() + timeout
+    while time.time() < end:
+        if running() and sockets():
+            time.sleep(1.5)  # let the first window come up
+            return
+        time.sleep(0.2)
+    sys.exit("qbctl: qutebrowser did not start")
+
+
+def send(*commands: str) -> None:
+    """Run qutebrowser commands (each starting with ':') in the running instance."""
+    ensure_running()
+    msg = json.dumps({"args": list(commands), "target_arg": None, "protocol_version": 1,
+                      "cwd": os.getcwd()}) + "\n"
+    for path in sockets():
+        try:
+            with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as s:
+                s.settimeout(3)
+                s.connect(path)
+                s.sendall(msg.encode())
+            return
+        except OSError:
+            continue
+    subprocess.run(["qutebrowser", *commands], capture_output=True, timeout=15)  # fallback
+
+
+def dump(timeout: float = 10) -> tuple[dict, Path]:
+    """Ask the qbctl-dump userscript for the current page; return its metadata and file stem."""
+    rid = uuid.uuid4().hex[:12]
+    send(f":spawn --userscript qbctl-dump {rid}")
+    meta = OUT / f"{rid}.json"
+    end = time.time() + timeout
+    while time.time() < end:
+        if meta.exists():
+            return json.loads(meta.read_text()), OUT / rid
+        time.sleep(0.05)
+    sys.exit("qbctl: no answer from the page (is a page open?)")
+
+
+def cleanup(stem: Path) -> None:
+    for ext in ("json", "txt", "html"):
+        stem.with_suffix(f".{ext}").unlink(missing_ok=True)
+
+
+def js(expr: str, body: bool = False, timeout: float = 10):
+    """Evaluate JavaScript in the page; the result travels back through the page's DOM."""
+    rid = uuid.uuid4().hex[:12]
+    code = expr if body else f"return ({expr});"
+    script = f"""(() => {{
+  const put = (r) => {{
+    let el = document.getElementById('__qbctl');
+    if (!el) {{ el = document.createElement('template'); el.id = '__qbctl'; document.documentElement.appendChild(el); }}
+    el.setAttribute('data-id', {json.dumps(rid)});
+    let s; try {{ s = JSON.stringify(r); }} catch (e) {{ s = JSON.stringify({{ ok: false, error: 'not serialisable: ' + e }}); }}
+    el.setAttribute('data-result', s === undefined ? '{{"ok":true}}' : s);
+  }};
+  try {{
+    const v = (function () {{ {code} }})();
+    Promise.resolve(v).then((x) => put({{ ok: true, value: x === undefined ? null : x }}),
+                               (e) => put({{ ok: false, error: String(e) }}));
+  }} catch (e) {{ put({{ ok: false, error: String(e) }}); }}
+}})();"""
+    with tempfile.NamedTemporaryFile("w", suffix=".js", delete=False, dir=OUT) as f:
+        f.write(script)
+    try:
+        send(f":jseval --quiet --file {f.name}")
+        end = time.time() + timeout
+        pattern = re.compile(r'<template[^>]*id="__qbctl"[^>]*>', re.S)
+        while time.time() < end:
+            time.sleep(0.15)
+            meta, stem = dump()
+            page = stem.with_suffix(".html").read_text(errors="replace") if stem.with_suffix(".html").exists() else ""
+            cleanup(stem)
+            m = pattern.search(page)
+            if m and f'data-id="{rid}"' in m.group(0):
+                result = re.search(r'data-result="([^"]*)"', m.group(0))
+                return json.loads(html.unescape(result.group(1))) if result else {"ok": True, "value": None}
+        return {"ok": False, "error": "no result (page navigated away, or JavaScript is blocked here)"}
+    finally:
+        os.unlink(f.name)
+
+
+def wait_loaded(timeout: float = 20) -> bool:
+    end = time.time() + timeout
+    while time.time() < end:
+        r = js("document.readyState", timeout=5)
+        if r.get("ok") and r.get("value") == "complete":
+            return True
+        time.sleep(0.3)
+    return False
+
+
+# ---------- commands ----------
+
+def cmd_open(a):
+    send(f":open {'-t ' if a.tab else ''}{a.url}")
+    time.sleep(0.5)
+    loaded = wait_loaded(a.timeout)
+    meta, stem = dump()
+    cleanup(stem)
+    print(json.dumps({"loaded": loaded, "url": meta["url"], "title": meta["title"]}))
+
+
+def cmd_read(a):
+    meta, stem = dump()
+    if a.html:
+        keep = OUT / "page.html"
+        stem.with_suffix(".html").replace(keep)
+        meta["html_file"] = str(keep)
+    else:
+        text = stem.with_suffix(".txt").read_text(errors="replace") if stem.with_suffix(".txt").exists() else ""
+        text = re.sub(r"\n\s*\n+", "\n\n", text).strip()
+        meta["text"] = text[: a.max] + ("\n…[truncated]" if len(text) > a.max else "")
+    cleanup(stem)
+    print(json.dumps(meta, ensure_ascii=False, indent=1))
+
+
+def cmd_links(a):
+    r = js(f"""[...document.querySelectorAll('a[href]')]
+      .filter(a => a.offsetParent !== null)
+      .slice(0, {a.max})
+      .map(a => ({{ text: (a.innerText || a.title || '').trim().slice(0, 120), href: a.href }}))""")
+    print(json.dumps(r, ensure_ascii=False, indent=1))
+
+
+def cmd_js(a):
+    print(json.dumps(js(a.expr, body=a.body, timeout=a.timeout), ensure_ascii=False, indent=1))
+
+
+def page_url() -> str:
+    meta, stem = dump()
+    cleanup(stem)
+    return meta["url"]
+
+
+def cmd_click(a):
+    sel = json.dumps(a.selector)
+    before = page_url()
+    r = js(f"""(() => {{ const el = document.querySelector({sel});
+      if (!el) throw new Error('no element matches ' + {sel});
+      el.scrollIntoView({{ block: 'center' }});
+      setTimeout(() => el.click(), 0);  // after the result is stored, in case the click navigates
+      return {{ tag: el.tagName.toLowerCase(), text: (el.innerText || el.value || '').trim().slice(0, 120) }}; }})()""")
+    # A click that navigates: wait for the new page to load, then report where we are.
+    end = time.time() + 2
+    url = before
+    while time.time() < end and url == before:
+        time.sleep(0.25)
+        url = page_url()
+    if url != before:
+        wait_loaded()
+    r["url"] = page_url()
+    print(json.dumps(r, ensure_ascii=False))
+
+
+def cmd_fill(a):
+    sel, val = json.dumps(a.selector), json.dumps(a.text)
+    r = js(f"""(() => {{ const el = document.querySelector({sel});
+      if (!el) throw new Error('no element matches ' + {sel});
+      el.focus();
+      const proto = el instanceof HTMLTextAreaElement ? HTMLTextAreaElement.prototype
+                  : el instanceof HTMLSelectElement ? HTMLSelectElement.prototype : HTMLInputElement.prototype;
+      const setter = Object.getOwnPropertyDescriptor(proto, 'value')?.set;
+      if (setter) setter.call(el, {val}); else el.value = {val};
+      el.dispatchEvent(new Event('input', {{ bubbles: true }}));
+      el.dispatchEvent(new Event('change', {{ bubbles: true }}));
+      return {{ tag: el.tagName.toLowerCase(), name: el.name || el.id || '', value: el.value }}; }})()""")
+    print(json.dumps(r, ensure_ascii=False))
+
+
+def cmd_key(a):
+    send(f":fake-key {a.keys}")
+    print(json.dumps({"ok": True}))
+
+
+def cmd_wait(a):
+    print(json.dumps({"loaded": wait_loaded(a.timeout)}))
+
+
+def cmd_shot(a):
+    path = Path(a.file or OUT / f"shot-{int(time.time())}.png").expanduser().resolve()
+    path.unlink(missing_ok=True)
+    send(f":screenshot --force {path}")
+    end = time.time() + 10
+    while time.time() < end and not path.exists():
+        time.sleep(0.1)
+    print(json.dumps({"ok": path.exists(), "file": str(path)}))
+
+
+def cmd_tabs(_a):
+    name = "qbctl-tabs"
+    f = SESSIONS / f"{name}.yml"
+    f.unlink(missing_ok=True)
+    send(f":session-save --quiet --force --only-active-window {name}")
+    end = time.time() + 5
+    while time.time() < end and not f.exists():
+        time.sleep(0.1)
+    try:
+        import yaml
+        data = yaml.safe_load(f.read_text())
+    except Exception as e:
+        sys.exit(f"qbctl: could not read tabs: {e}")
+    finally:
+        f.unlink(missing_ok=True)
+    tabs = []
+    for w in data.get("windows", []):
+        for i, t in enumerate(w.get("tabs", []), start=1):
+            cur = (t.get("history") or [{}])[-1]
+            for h in t.get("history") or []:
+                if h.get("active"):
+                    cur = h
+            tabs.append({"n": i, "active": bool(t.get("active")), "title": cur.get("title", ""), "url": cur.get("url", "")})
+    print(json.dumps(tabs, ensure_ascii=False, indent=1))
+
+
+def cmd_tab(a):
+    send(f":tab-focus {a.n}")
+    print(json.dumps({"ok": True}))
+
+
+def cmd_cmd(a):
+    send(*[c if c.startswith(":") else f":{c}" for c in a.commands])
+    print(json.dumps({"ok": True}))
+
+
+def main():
+    OUT.mkdir(parents=True, exist_ok=True)
+    p = argparse.ArgumentParser(prog="qbctl", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    sub = p.add_subparsers(dest="cmd", required=True)
+    s = sub.add_parser("open"); s.add_argument("url"); s.add_argument("-t", "--tab", action="store_true")
+    s.add_argument("--timeout", type=float, default=20); s.set_defaults(fn=cmd_open)
+    s = sub.add_parser("read"); s.add_argument("--html", action="store_true"); s.add_argument("--max", type=int, default=20000)
+    s.set_defaults(fn=cmd_read)
+    s = sub.add_parser("links"); s.add_argument("--max", type=int, default=100); s.set_defaults(fn=cmd_links)
+    s = sub.add_parser("js"); s.add_argument("expr"); s.add_argument("--body", action="store_true")
+    s.add_argument("--timeout", type=float, default=10); s.set_defaults(fn=cmd_js)
+    s = sub.add_parser("click"); s.add_argument("selector"); s.set_defaults(fn=cmd_click)
+    s = sub.add_parser("fill"); s.add_argument("selector"); s.add_argument("text"); s.set_defaults(fn=cmd_fill)
+    s = sub.add_parser("key"); s.add_argument("keys"); s.set_defaults(fn=cmd_key)
+    s = sub.add_parser("wait"); s.add_argument("--timeout", type=float, default=20); s.set_defaults(fn=cmd_wait)
+    s = sub.add_parser("shot"); s.add_argument("file", nargs="?"); s.set_defaults(fn=cmd_shot)
+    s = sub.add_parser("tabs"); s.set_defaults(fn=cmd_tabs)
+    s = sub.add_parser("tab"); s.add_argument("n", type=int); s.set_defaults(fn=cmd_tab)
+    s = sub.add_parser("cmd"); s.add_argument("commands", nargs="+"); s.set_defaults(fn=cmd_cmd)
+    a = p.parse_args()
+    a.fn(a)
+
+
+if __name__ == "__main__":
+    main()

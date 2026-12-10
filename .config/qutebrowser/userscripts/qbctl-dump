@@ -1,0 +1,30 @@
+#!/usr/bin/env python3
+# qbctl-dump ID: write the current page (URL, title, text, HTML, selection) for qbctl.
+# Run by qbctl as `:spawn --userscript qbctl-dump ID`; qutebrowser passes the page
+# in QUTE_* environment variables. Output goes to ~/.cache/qbctl/ID.{json,txt,html};
+# the .json is written last, so its presence means the dump is complete.
+import json
+import os
+import shutil
+import sys
+from pathlib import Path
+
+out = Path(os.environ.get("XDG_CACHE_HOME", Path.home() / ".cache")) / "qbctl"
+out.mkdir(parents=True, exist_ok=True)
+rid = sys.argv[1] if len(sys.argv) > 1 else "last"
+
+for key, ext in (("QUTE_TEXT", "txt"), ("QUTE_HTML", "html")):
+    src = os.environ.get(key)
+    if src and os.path.exists(src):
+        shutil.copyfile(src, out / f"{rid}.{ext}")
+
+meta = {
+    "id": rid,
+    "url": os.environ.get("QUTE_URL", ""),
+    "title": os.environ.get("QUTE_TITLE", ""),
+    "selected": os.environ.get("QUTE_SELECTED_TEXT", ""),
+    "mode": os.environ.get("QUTE_MODE", ""),
+}
+tmp = out / f"{rid}.json.tmp"
+tmp.write_text(json.dumps(meta))
+tmp.replace(out / f"{rid}.json")

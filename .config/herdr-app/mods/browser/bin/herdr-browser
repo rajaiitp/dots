@@ -193,6 +193,7 @@ class Glue:
         self.tabs: dict[str, tuple[str, str]] = {}
         self.tabs_at = 0.0
         self.missing_since: float | None = None
+        self.quit_for: str | None = None  # the closed tab we already quit the browser for
         self.started_qb_at = 0.0
         self.children: list[subprocess.Popen] = []
         self.verify_lock = threading.Lock()
@@ -319,8 +320,12 @@ class Glue:
             self.hide(qb)
             self.missing_since = self.missing_since or time.time()
             if time.time() - self.missing_since > 3:
-                if qb:  # the Browser tab was closed: close the browser
+                # The Browser tab was closed: close the browser, once. A qutebrowser
+                # started later without a Browser tab (e.g. qbctl working in the
+                # background) is left alone, just kept hidden.
+                if qb and self.quit_for != tab:
                     run("qutebrowser", ":quit", timeout=5)
+                self.quit_for = tab
                 self.missing_since = None
             return
         self.missing_since = None
