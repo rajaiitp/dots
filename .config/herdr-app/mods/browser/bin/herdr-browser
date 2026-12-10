@@ -289,8 +289,15 @@ class Glue:
 
     # -- one decision --
 
+    def no_overlay(self) -> None:
+        """The hidden workspace must never show as an overlay (e.g. a window asking for focus)."""
+        for m in hypr_json("monitors") or []:
+            if m.get("specialWorkspace", {}).get("name") == HIDDEN:
+                dispatch(f'hl.dsp.workspace.toggle_special("{HIDDEN.split(":", 1)[1]}")')
+
     def step(self, status: dict | None) -> None:
         self.children = [c for c in self.children if c.poll() is None]
+        self.no_overlay()
         clients = hypr_json("clients") or []
         qb = find_client(clients, QB_CLASSES)
         if qb:
@@ -462,10 +469,12 @@ def open_browser(url: str | None) -> None:
         else:
             run("herdr-app", "do", "tab.new", json.dumps({"name": "Browser", "mod": "browser"}))
     if url:
+        # tab-silent: never activate the window (Hyprland would show the hidden
+        # workspace as an overlay); the Browser tab shows it.
         if subprocess.run(["pgrep", "-x", "qutebrowser"], capture_output=True).returncode == 0:
-            run("qutebrowser", "--target", "tab", url, timeout=10)
+            run("qutebrowser", "--target", "tab-silent", url, timeout=10)
         else:
-            subprocess.Popen(["uwsm-app", "--", "qutebrowser", "--target", "tab", url], start_new_session=True,
+            subprocess.Popen(["uwsm-app", "--", "qutebrowser", "--target", "tab-silent", url], start_new_session=True,
                              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
 

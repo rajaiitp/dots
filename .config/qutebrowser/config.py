@@ -30,6 +30,10 @@ c.tabs.last_close = "startpage"       # closing the last tab keeps the window
 c.statusbar.show = "in-mode"          # status bar only in insert/command/... modes
 c.scrolling.smooth = True
 c.content.default_encoding = "utf-8"
+# Commands and links sent from outside (web-open, qbctl, Herdr) never activate
+# the window: Hyprland would then show the browser's hidden workspace as an
+# overlay. Showing it is the Herdr Browser tab's job (herdr-browser).
+c.new_instance_open_target = "tab-silent"
 c.url.start_pages = ["http://localhost:13380"]
 c.url.default_page = "http://localhost:13380"
 c.url.searchengines = {
