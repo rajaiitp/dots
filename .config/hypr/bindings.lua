@@ -76,6 +76,9 @@ o.bind("SUPER + H", "Focus left", hl.dsp.focus({ direction = "l" }))
 o.bind("SUPER + J", "Focus down", hl.dsp.focus({ direction = "d" }))
 o.bind("SUPER + K", "Focus up", hl.dsp.focus({ direction = "u" }))
 o.bind("SUPER + L", "Focus right", hl.dsp.focus({ direction = "r" }))
+-- Tiling only: no key cycles workspaces into the scrolling or floating layouts
+-- (Super+L was that before it became focus-right).
+hl.unbind("SUPER + ALT + L")
 
 o.bind("SUPER + SHIFT + H", "Resize window left", "hyprctl dispatch resizeactive -100 0")
 o.bind("SUPER + SHIFT + J", "Resize window down", "hyprctl dispatch resizeactive 0 100")
