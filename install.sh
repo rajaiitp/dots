@@ -753,7 +753,7 @@ setup_symlinks() {
     component_is_selected herdr_resume && dirs+=(herdr-resume)
     if app_is_selected desktop; then
         # Linux/Wayland desktop
-        dirs+=(fuzzel hypr waybar)
+        dirs+=(fuzzel hypr waybar qutebrowser)
         [[ -d "$DOTS/.config/dunst" ]] && dirs+=(dunst)
     fi
 

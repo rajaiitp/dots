@@ -1,0 +1,10 @@
+#!/bin/bash
+# Omarchy theme-set hook: recolour a running qutebrowser after a theme change.
+# Omarchy has already rendered ~/.config/omarchy/themed/qutebrowser.py.tpl by
+# the time hooks run; config-source reloads config.py, which sources it.
+# Installed as ~/.config/omarchy/hooks/theme-set.d/20-qutebrowser.
+set -u
+
+if pgrep -x qutebrowser >/dev/null; then
+  qutebrowser ':config-source' >/dev/null 2>&1 || true
+fi

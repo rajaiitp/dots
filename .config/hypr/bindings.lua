@@ -7,12 +7,17 @@ hl.unbind("SUPER + RETURN")
 o.bind("SUPER + RETURN", "Ghostty", { launch = "ghostty" })
 o.bind("SUPER + D", "Apps menu", "omarchy-menu toggle apps")
 o.bind("SUPER + E", "File manager", { omarchy = "nautilus" })
+-- Super+B opens the default browser (Chrome) as a normal window, like Super+Shift+B.
+-- It used to toggle the qutebrowser overlay (hypr/web.lua, now web.lua.bak.*).
+o.rebind("SUPER + B", "Browser", { omarchy = "browser" })
 
 hl.unbind("SUPER + P")
 o.bind("SUPER + P", "Color picker", "pkill hyprpicker || hyprpicker -a")
 o.bind("SUPER + SHIFT + V", "Audio", "omarchy-shell shell toggle omarchy.audio")
 hl.unbind("SUPER + SHIFT + A")
-o.bind("SUPER + SHIFT + A", "Screenshot selection to clipboard", "grim -g \"$(slurp)\" - | wl-copy")
+-- Saves the selection to ~/Pictures/Screenshots and copies it; Esc in slurp cancels both.
+o.bind("SUPER + SHIFT + A", "Screenshot selection (save + copy)",
+  [[g=$(slurp) && d="$HOME/Pictures/Screenshots" && mkdir -p "$d" && f="$d/screenshot-$(date +%Y-%m-%d_%H-%M-%S).png" && grim -g "$g" "$f" && wl-copy --type image/png < "$f"]])
 
 -- Window management.
 hl.unbind("SUPER + Q")

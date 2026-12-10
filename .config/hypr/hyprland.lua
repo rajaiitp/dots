@@ -22,6 +22,7 @@ require("hypr.bindings")
 require("hypr.looknfeel")
 require("hypr.autostart")
 require("hypr.workspaces") -- 1-4 on the external monitor, the rest on the laptop
+require("hypr.herdr-browser") -- qutebrowser shown inside Herdr's Browser tab
 
 -- Toggle config flags dynamically.
 require("default.hypr.toggles")

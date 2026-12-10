@@ -1,0 +1,76 @@
+// Browser: qutebrowser as a Herdr tab.
+//
+// Herdr can't hold a web engine itself, so this tab is a placeholder that
+// ~/.local/bin/herdr-browser (user service herdr-browser) covers with the real
+// qutebrowser window while the tab is shown, and hides it otherwise.
+// The two small squares in the corners (MARK) are how the helper measures
+// exactly where this tab is: keep their colour in sync with the helper.
+//
+// Open it with Ctrl+Shift+B, the + menu's "Browser" row, or `herdr-browser open URL`;
+// all of them go to the existing Browser tab when there is one (tabs-raja's
+// openBrowserTab), so there is only ever one.
+
+import { View, div } from "gpui-kit";
+import { v_flex } from "gpui-base";
+import { theme, panes, spaces, exec, home, notify, readTextFile, writeTextFile } from "herdr";
+
+const MARK = "#fe01fd";
+const HELPER = `${home()}/.local/bin/herdr-browser`;
+// What `herdr-browser report` writes; written directly here (no process to start).
+const REPORT = `${home()}/.local/state/herdr-browser/mod.json`;
+
+export default class Browser extends View {
+  init(_props, cx) {
+    this.tab = null;
+    this.size = null;
+    this.reported = null;
+    // Make sure the helper runs; it is what shows the browser here.
+    exec("systemctl", ["--user", "start", "herdr-browser.service"], { timeout: 10000 }).catch(() => {});
+    // Report again now and then, so the helper picks this tab up even if it was
+    // restarted or missed a report. Size changes are reported at once.
+    cx.timer.every(10000, () => this.report(true));
+  }
+
+  report(force = false) {
+    if (!this.tab || !this.size) return;
+    const key = `${this.tab} ${Math.round(this.size.width)} ${Math.round(this.size.height)}`;
+    if (key === this.reported && !force) return;
+    this.reported = key;
+    const text = JSON.stringify({ tab: this.tab, w: this.size.width, h: this.size.height, at: Date.now() / 1000 });
+    const viaHelper = () =>
+      exec(HELPER, ["report", this.tab, String(this.size.width), String(this.size.height)], { timeout: 5000 })
+        .catch((e) => notify({ title: "Browser", body: `herdr-browser failed: ${e?.message ?? e}`, level: "error" }));
+    // writeTextFile replaces the file only if it still holds what was just read.
+    readTextFile(REPORT)
+      .then((current) => writeTextFile(REPORT, text, current))
+      .catch(viaHelper);
+  }
+
+  render(cx) {
+    const t = theme();
+    const me = panes().find((p) => p.mod === "browser" && p.focused) ?? panes().find((p) => p.mod === "browser");
+    if (me && me.tab !== this.tab) {
+      this.tab = me.tab;
+      this.report();
+    }
+    // The browser normally covers this tab within a few frames; only say
+    // "Opening…" if it still hasn't after 2 s, so switching here never flashes text.
+    const shown = spaces().find((s) => s.active)?.tabs.find((tab) => tab.active)?.id === this.tab;
+    if (shown && !this.wasShown) {
+      this.hint = false;
+      this.hintTimer?.cancel();
+      this.hintTimer = cx.timer.after(2000, (cx) => { this.hint = true; cx.notify(); });
+    }
+    this.wasShown = shown;
+    return v_flex().id("browser-root").size_full().relative().bg(t.background).items_center().justify_center()
+      .on_size_change((size) => {
+        this.size = size;
+        this.report();
+      })
+      .child(div().absolute().top(0).left(0).w(4).h(4).bg(MARK))
+      .child(div().absolute().bottom(0).right(0).w(4).h(4).bg(MARK))
+      .when(this.hint, (el) => el
+        .child(div().text_color(t.dim).text_size(12).child("Opening qutebrowser…"))
+        .child(div().text_color(t.dim).text_size(11).child("If it doesn't appear: systemctl --user status herdr-browser")));
+  }
+}

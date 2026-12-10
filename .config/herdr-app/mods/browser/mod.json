@@ -1,0 +1,10 @@
+{
+  "place": "none",
+  "title": "Browser",
+  "link_handlers": [
+    {
+      "kind": "url",
+      "pattern": "^https?://"
+    }
+  ]
+}

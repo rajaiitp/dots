@@ -45,8 +45,8 @@
     "ctrl-?": "app.help",
     "ctrl-shift-/": "app.help",
     "ctrl-shift-?": "app.help",
-    "ctrl-shift-b": "layout.toggle:sidebar",
-    "ctrl-shift-n": "space.new",
+    "ctrl-shift-b": "tabs-raja.browser",
+    "ctrl-shift-n": "mod.open:project-picker",
     "ctrl-shift-t": "tab.new",
     "ctrl-shift-k": "mod.open:picker",
     "ctrl-shift-p": "app.palette",
@@ -60,7 +60,22 @@
     "ctrl-shift-z": "pane.zoom",
     "ctrl-shift-l": "layout.switch",
     "f2": "tab.rename",
-    "shift-f2": "space.rename"
+    "shift-f2": "space.rename",
+    "ctrl-shift-q": "mod.open:qmd-picker",
+    "ctrl-shift-u": {
+      "command": "tab.new",
+      "args": {
+        "name": "Web",
+        "mod": "web"
+      }
+    },
+    "ctrl-shift-y": {
+      "command": "tab.new",
+      "args": {
+        "name": "Audiobooks",
+        "mod": "audiobooks"
+      }
+    }
   },
   "terminal": {
     "ctrl-backspace": "send:\u0017",

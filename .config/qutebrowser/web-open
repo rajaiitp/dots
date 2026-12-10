@@ -1,0 +1,13 @@
+#!/usr/bin/env bash
+# web-open [URL]: show qutebrowser in the Herdr desktop app's Browser tab,
+# opening URL there as a new qutebrowser tab. Used by the Herdr Web mod
+# ("Open in browser", bookmarks marked browser: true) and by scripts.
+# Without the Herdr window it falls back to the default browser.
+# See ~/.local/bin/herdr-browser.
+#
+#   web-open                      show the Browser tab
+#   web-open https://example.com  open the page there
+#   web-open --hide               no-op (kept for old callers)
+set -u
+[[ ${1:-} == --hide ]] && exit 0
+exec "$HOME/.local/bin/herdr-browser" open "${1:-}"

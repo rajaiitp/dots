@@ -1,0 +1,12 @@
+[Unit]
+Description=Keep qutebrowser placed inside Herdr's Browser tab
+After=graphical-session.target
+PartOf=graphical-session.target
+
+[Service]
+ExecStart=/usr/bin/python3 %h/.local/bin/herdr-browser daemon
+Restart=on-failure
+RestartSec=2
+
+[Install]
+WantedBy=graphical-session.target
