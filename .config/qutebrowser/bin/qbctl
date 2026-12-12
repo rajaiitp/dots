@@ -249,11 +249,11 @@ def cmd_shot(a):
     print(json.dumps({"ok": path.exists(), "file": str(path)}))
 
 
-def cmd_tabs(_a):
+def cmd_tabs(a):
     name = "qbctl-tabs"
     f = SESSIONS / f"{name}.yml"
     f.unlink(missing_ok=True)
-    send(f":session-save --quiet --force --only-active-window {name}")
+    send(f":session-save --quiet --force {'' if a.all else '--only-active-window '}{name}")
     end = time.time() + 5
     while time.time() < end and not f.exists():
         time.sleep(0.1)
@@ -265,13 +265,14 @@ def cmd_tabs(_a):
     finally:
         f.unlink(missing_ok=True)
     tabs = []
-    for w in data.get("windows", []):
+    for wn, w in enumerate(data.get("windows", [])):
         for i, t in enumerate(w.get("tabs", []), start=1):
             cur = (t.get("history") or [{}])[-1]
             for h in t.get("history") or []:
                 if h.get("active"):
                     cur = h
-            tabs.append({"n": i, "active": bool(t.get("active")), "title": cur.get("title", ""), "url": cur.get("url", "")})
+            tabs.append({"n": i, "active": bool(t.get("active")), "title": cur.get("title", ""), "url": cur.get("url", "")}
+                        | ({"window": wn} if a.all else {}))
     print(json.dumps(tabs, ensure_ascii=False, indent=1))
 
 
@@ -303,7 +304,7 @@ def main():
     s = sub.add_parser("key"); s.add_argument("keys"); s.set_defaults(fn=cmd_key)
     s = sub.add_parser("wait"); s.add_argument("--timeout", type=float, default=20); s.set_defaults(fn=cmd_wait)
     s = sub.add_parser("shot"); s.add_argument("file", nargs="?"); s.set_defaults(fn=cmd_shot)
-    s = sub.add_parser("tabs"); s.set_defaults(fn=cmd_tabs)
+    s = sub.add_parser("tabs"); s.add_argument("--all", action="store_true", help="every window, not just the active one"); s.set_defaults(fn=cmd_tabs)
     s = sub.add_parser("tab"); s.add_argument("n", type=int); s.set_defaults(fn=cmd_tab)
     s = sub.add_parser("cmd"); s.add_argument("commands", nargs="+"); s.set_defaults(fn=cmd_cmd)
     a = p.parse_args()

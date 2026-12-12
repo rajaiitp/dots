@@ -5,14 +5,15 @@ import { spaces, panes, run, openOverlay, theme, window, shared, layout, setting
 // The Browser tab (mods/browser + ~/.local/bin/herdr-browser): go to it if it
 // exists, in whichever space, else make it in the shown space. Ctrl+Shift+B in
 // keys.json sends "tabs-raja:browser" here; the + menu does the same.
+// Each space has its own Browser tab (its own qutebrowser window): show this
+// space's, or make one here. Never switches to another space.
 export function openBrowserTab() {
-  const existing = panes().find((p) => p.mod === "browser");
-  if (existing) {
-    const space = spaces().find((s) => s.tabs.some((t) => t.id === existing.tab));
-    if (space && !space.active) run("space.select", { id: space.id });
-    run("tab.select", { id: existing.tab });
+  const space = spaces().find((s) => s.active);
+  const mine = panes().find((p) => p.mod === "browser" && space?.tabs.some((t) => t.id === p.tab));
+  if (mine) {
+    run("tab.select", { id: mine.tab });
   } else {
-    run("tab.new", { name: "Browser", mod: "browser", space: spaces().find((s) => s.active)?.id });
+    run("tab.new", { name: "Browser", mod: "browser", space: space?.id });
   }
 }
 

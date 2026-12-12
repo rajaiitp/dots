@@ -7,8 +7,9 @@
 // exactly where this tab is: keep their colour in sync with the helper.
 //
 // Open it with Ctrl+Shift+B, the + menu's "Browser" row, or `herdr-browser open URL`;
-// all of them go to the existing Browser tab when there is one (tabs-raja's
-// openBrowserTab), so there is only ever one.
+// all of them go to the current space's Browser tab when it has one (tabs-raja's
+// openBrowserTab), so each space has at most one. Each Browser tab gets its own
+// qutebrowser window (one qutebrowser, shared logins).
 //
 // It also hands Herdr's theme (light/dark and colours) to the helper, which
 // makes qutebrowser follow it (~/.config/qutebrowser/herdr_theme.py).
@@ -19,8 +20,9 @@ import { theme, settings, panes, spaces, exec, home, notify, readTextFile, write
 
 const MARK = "#fe01fd";
 const HELPER = `${home()}/.local/bin/herdr-browser`;
-// What `herdr-browser report` writes; written directly here (no process to start).
-const REPORT = `${home()}/.local/state/herdr-browser/mod.json`;
+// What `herdr-browser report` writes, one file per Browser tab; written directly
+// here when it exists (no process to start).
+const REPORTS = `${home()}/.local/state/herdr-browser/tabs`;
 
 export default class Browser extends View {
   init(_props, cx) {
@@ -61,8 +63,9 @@ export default class Browser extends View {
       exec(HELPER, ["report", this.tab, String(this.size.width), String(this.size.height)], { timeout: 5000 })
         .catch((e) => notify({ title: "Browser", body: `herdr-browser failed: ${e?.message ?? e}`, level: "error" }));
     // writeTextFile replaces the file only if it still holds what was just read.
-    readTextFile(REPORT)
-      .then((current) => writeTextFile(REPORT, text, current))
+    const file = `${REPORTS}/${this.tab}.json`;
+    readTextFile(file)
+      .then((current) => writeTextFile(file, text, current))
       .catch(viaHelper);
   }
 

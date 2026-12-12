@@ -5,7 +5,8 @@
 # is shown (see ~/.config/hypr/herdr-browser.lua). `~/.config/qutebrowser/web-open
 # URL` opens a page here from anywhere (Herdr mods, scripts, the terminal).
 #
-# One page at a time: no tabs (see "One page" below).
+# One page at a time: no tabs (see "One page" below). Each Herdr space can
+# have its own Browser tab: a window of this qutebrowser (herdr_windows.py).
 #
 # Look: Herdr's theme, light or dark and its colours (herdr_theme.py). Until
 # Herdr's theme is known, the Omarchy theme's colours:
@@ -55,6 +56,8 @@ c.content.blocking.method = "both"
 
 # Herdr's light/dark and colours; pages are told the scheme (prefers-color-scheme).
 config.source("herdr_theme.py")
+# A window per Herdr Browser tab: window numbers in titles, :herdr-open.
+config.source("herdr_windows.py")
 c.colors.webpage.darkmode.enabled = False   # True darkens sites that have no dark mode of their own
 
 # Local services: don't bother with cookies prompts, allow notifications.

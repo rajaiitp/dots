@@ -37,13 +37,14 @@ key=$state/$(printf '%s' "$file" | sha1sum | cut -c1-12)
 # Herdr's Browser tab while the Herdr app runs, else a browser app window.
 if pgrep -x herdr-app >/dev/null; then mode=tab; else mode=window; fi
 
-# Numbers of the qutebrowser tabs showing URL's preview server (none: empty).
-# qbctl starts qutebrowser when it isn't running, so check that first.
+# The qutebrowser pages (any window, so any space's Browser tab) showing URL's
+# preview server (none: empty). qbctl starts qutebrowser when it isn't running,
+# so check that first.
 preview_tabs() {
     pgrep -x qutebrowser >/dev/null || return 0
     local port=${1##*:}
     port=${port%%/*}
-    timeout 10 "$qbctl" tabs 2>/dev/null | jq -r --arg p "$port" \
+    timeout 10 "$qbctl" tabs --all 2>/dev/null | jq -r --arg p "$port" \
         '.[]? | select(.url | test("^https?://(localhost|127\\.0\\.0\\.1):" + $p + "(/|$)")) | .n'
 }
 
@@ -54,14 +55,7 @@ if open_window; then
     exit 0
 fi
 if [[ -s $key.url && -s $key.pid ]] && kill -0 "$(<"$key.pid")" 2>/dev/null; then
-    url=$(<"$key.url")
-    n=$(preview_tabs "$url" | head -n 1)
-    if [[ -n $n ]]; then
-        timeout 10 "$qbctl" tab "$n" >/dev/null 2>&1
-        "$webopen"
-    else
-        "$webopen" "$url"
-    fi
+    "$webopen" "$(<"$key.url")"  # in this space's Browser tab
     exit 0
 fi
 

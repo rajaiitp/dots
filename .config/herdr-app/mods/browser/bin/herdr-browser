@@ -1,16 +1,20 @@
 #!/usr/bin/env python3
 """herdr-browser: qutebrowser as a tab in the Herdr desktop app.
 
-Herdr tabs can't hold a web engine, so the "Browser" tab (Herdr mod
-~/.config/herdr-app/mods/browser) is a placeholder, and this helper keeps the
-qutebrowser window exactly over it:
+Herdr tabs can't hold a web engine, so a "Browser" tab (Herdr mod
+~/.config/herdr-app/mods/browser) is a placeholder, and this helper keeps a
+qutebrowser window exactly over it. Each Herdr space can have its own Browser
+tab; each gets its own window of the one qutebrowser (shared logins), matched
+by the window number in its title ("[w3]", ~/.config/qutebrowser/herdr_windows.py):
 
-  - Browser tab shown, no Herdr popup open, Herdr's workspace visible:
-    qutebrowser sits over the tab's area (same workspace, exact position and
+  - A Browser tab shown, no Herdr popup open, Herdr's workspace visible:
+    its window sits over the tab's area (same workspace, exact position and
     size), and gets the keyboard when the tab is first shown.
-  - Anything else (another tab or space, a popup, another workspace):
-    qutebrowser waits on the hidden workspace special:herdrweb.
-  - Browser tab closed: qutebrowser quits (its session is saved).
+  - Every other window (another tab or space, a popup, another workspace)
+    waits on the hidden workspace special:herdrweb.
+  - A new Browser tab gets a new window; a closed one's window closes; the
+    last one closed quits qutebrowser (its session is saved). After a restart
+    the windows come back in the same order and go back to the same tabs.
 
 Speed:
   - Herdr is asked over its own socket (well under 1 ms), 20 times a second
@@ -25,18 +29,19 @@ Speed:
     is a single move onto the workspace: no flash at the old size.
 
   herdr-browser daemon            the loop (user service herdr-browser)
-  herdr-browser open [URL]        show the Browser tab (make it if needed); URL loads in its page
-  herdr-browser report TAB W H    the mod reports its tab id and size (logical px)
+  herdr-browser open [URL]        show this space's Browser tab (make it if needed); URL loads in its page
+  herdr-browser report TAB W H    a mod reports its tab id and size (logical px)
   herdr-browser theme JSON        the mod reports Herdr's theme ({dark, colors}); qutebrowser follows
   herdr-browser status            what the helper sees, for debugging
 
-qutebrowser shows one page (no tabs): pages sent here load in it.
+qutebrowser shows one page per window (no tabs): pages sent here load in it.
 """
 
 from __future__ import annotations
 
 import json
 import os
+import re
 import selectors
 import socket
 import subprocess
@@ -47,7 +52,10 @@ import time
 from pathlib import Path
 
 STATE_DIR = Path(os.environ.get("XDG_STATE_HOME", Path.home() / ".local/state")) / "herdr-browser"
-MOD_FILE = STATE_DIR / "mod.json"
+MOD_FILE = STATE_DIR / "mod.json"  # before one Browser tab per space; removed at start
+TABS_DIR = STATE_DIR / "tabs"  # TAB.json: each Browser tab's report {tab, w, h, at}
+PENDING_DIR = STATE_DIR / "pending"  # TAB: a URL waiting for that tab's window
+WINDOWS_FILE = STATE_DIR / "windows.json"  # which window is which tab's
 CALIB_FILE = STATE_DIR / "calibration.json"
 THEME_FILE = STATE_DIR / "theme.json"  # Herdr's theme, read by ~/.config/qutebrowser/herdr_theme.py
 QB_THEME = Path.home() / ".config/qutebrowser/herdr_theme.py"
@@ -99,9 +107,11 @@ def herdr_status() -> dict | None:
     return herdr({"status": {}})
 
 
-def herdr_tab_info() -> dict[str, tuple[str, str]]:
-    """tab id -> (space id, tab name), for every tab Herdr knows."""
-    data = herdr({"ls": {}}) or {}
+def herdr_tab_info() -> dict[str, tuple[str, str]] | None:
+    """tab id -> (space id, tab name), for every tab Herdr knows; None if Herdr isn't answering."""
+    data = herdr({"ls": {}})
+    if not isinstance(data, dict) or "spaces" not in data:
+        return None
     return {t["id"]: (s["id"], t.get("name", "")) for s in data.get("spaces", []) for t in s.get("tabs", [])}
 
 
@@ -166,6 +176,22 @@ def find_client(clients, classes) -> dict | None:
     return None
 
 
+def qb_windows(clients) -> dict[int, dict]:
+    """qutebrowser's windows by their number ("[wN]" at the end of the title)."""
+    out = {}
+    for c in clients or []:
+        if c.get("class") in QB_CLASSES and c.get("mapped", True):
+            m = re.search(r"\[w(\d+)\]$", c.get("title") or "")
+            if m:
+                out[int(m.group(1))] = c
+    return out
+
+
+def qb_pid() -> int | None:
+    out = run("pgrep", "-xo", "qutebrowser").strip()
+    return int(out) if out.isdigit() else None
+
+
 # ---------- measuring the tab ----------
 
 def measure() -> tuple[int, int, int, int] | None:
@@ -195,12 +221,19 @@ class Glue:
         self.calib: dict = read_json(CALIB_FILE)  # "layout|zoom" -> insets L T R B (logical px)
         self.mod_size: tuple[float, float] | None = None       # a new size from the mod, not yet applied
         self.last_mod_size: tuple[float, float] | None = None  # the last size the mod reported
-        self.shown = False
+        self.shown_addr: str | None = None  # the window shown over its tab now
         self.tabs: dict[str, tuple[str, str]] = {}
         self.tabs_at = 0.0
-        self.missing_since: float | None = None
-        self.quit_for: str | None = None  # the closed tab we already quit the browser for
         self.started_qb_at = 0.0
+        # Which window is which tab's: tab -> window number, for qutebrowser process
+        # map_pid; rank: tabs in window order, to match windows again after a restart.
+        saved = read_json(WINDOWS_FILE)
+        self.map: dict[str, int] = {t: int(w) for t, w in (saved.get("map") or {}).items()}
+        self.map_pid: int | None = saved.get("pid")
+        self.rank: list[str] = list(saved.get("rank") or [])
+        self.pid_since = time.time()
+        self.gone_since: dict[str, float] = {}   # reported tabs Herdr no longer has
+        self.created: dict[str, float] = {}      # when a window was asked for, per tab
         self.children: list[subprocess.Popen] = []
         self.verify_lock = threading.Lock()
         self.verify_running = False
@@ -264,7 +297,99 @@ class Glue:
     def hide(self, qb) -> None:
         if qb and qb["workspace"]["name"] != HIDDEN:
             dispatch(f"hl.dsp.window.move({{ workspace = '{HIDDEN}', follow = false, window = 'address:{qb['address']}' }})")
-        self.shown = False
+        if qb and qb["address"] == self.shown_addr:
+            self.shown_addr = None
+
+    def close_window(self, qb) -> None:
+        dispatch(f"hl.dsp.window.close({{ window = 'address:{qb['address']}' }})")
+
+    def save_map(self) -> None:
+        write_json(WINDOWS_FILE, {"pid": self.map_pid, "map": self.map, "rank": self.rank})
+
+    # -- tabs and their windows --
+
+    def reports(self) -> dict[str, dict]:
+        out = {}
+        for f in TABS_DIR.glob("*.json"):
+            r = read_json(f)
+            if r.get("tab"):
+                out[r["tab"]] = r
+        return out
+
+    def forget_gone(self, reports: dict, windows: dict, browser_tabs: dict) -> None:
+        """Browser tabs that were closed: close their window (the last one: quit, saving the session)."""
+        now = time.time()
+        known = set(reports) | set(self.map)  # tabs that reported, or own a window
+        for tab in [t for t in known if t not in self.tabs]:
+            if now - self.gone_since.setdefault(tab, now) < 3:
+                continue
+            wid = self.map.pop(tab, None)
+            if wid is not None and wid in windows:
+                if browser_tabs:
+                    self.close_window(windows[wid])
+                else:
+                    qb_send(":quit")
+            (TABS_DIR / f"{tab}.json").unlink(missing_ok=True)
+            (PENDING_DIR / tab).unlink(missing_ok=True)
+            self.gone_since.pop(tab, None)
+            self.rank = [t for t in self.rank if t != tab]
+            self.save_map()
+        for tab in [t for t in self.gone_since if t in self.tabs]:
+            del self.gone_since[tab]
+
+    def match(self, tabs: dict, windows: dict, pid: int | None) -> None:
+        """Give every Browser tab a window: keep known pairs, pair new windows with
+        tabs that have none (in window order), ask for missing windows. Spare
+        windows stay hidden for the next new Browser tab (never closed: a page
+        could be lost)."""
+        now = time.time()
+        if pid != self.map_pid and pid:
+            # qutebrowser (re)started: its windows come back in the old order with new numbers.
+            if self.map:
+                self.rank = sorted(self.map, key=self.map.get)
+            self.map, self.map_pid, self.pid_since = {}, pid, now
+            self.save_map()
+        if not pid:
+            return
+        settled = now - self.pid_since > 3  # a restart's windows have all appeared
+        before = dict(self.map)
+        # (A closed tab keeps its window until forget_gone closes it.)
+        self.map = {t: w for t, w in self.map.items()
+                    if (t in tabs or t in self.gone_since) and (w in windows or not settled)}
+        free = sorted(w for w in windows if w not in self.map.values())
+        need = ([t for t in self.rank if t in tabs and t not in self.map]
+                + sorted(t for t in tabs if t not in self.map and t not in self.rank))
+        for tab, wid in zip(need, free):
+            self.map[tab] = wid
+        if self.map != before:
+            self.rank = sorted(self.map, key=self.map.get) + [t for t in self.rank if t not in self.map]
+            self.save_map()
+        if not settled:
+            return
+        for tab in need[len(free):]:
+            if now - self.created.get(tab, 0) > 5:
+                self.created[tab] = now
+                # A page waiting for it loads straight away; else the start page.
+                qb_send(":open -w about:blank" if (PENDING_DIR / tab).exists() else ":open -w")
+
+    def deliver(self, tabs: dict, windows: dict, pid: int | None) -> bool:
+        """URLs waiting for a tab's window; True if some still wait for qutebrowser."""
+        waiting = False
+        for f in PENDING_DIR.glob("*"):
+            tab = f.name
+            if tab not in tabs:
+                if time.time() - f.stat().st_mtime > 30:  # its tab never showed up
+                    f.unlink(missing_ok=True)
+                continue
+            wid = self.map.get(tab)
+            if not pid or wid is None or wid not in windows:
+                waiting = True
+                continue
+            url = f.read_text().strip()
+            f.unlink(missing_ok=True)
+            if url:
+                qb_send(f":herdr-open {wid} {url.replace(';;', '%3B%3B')}")
+        return waiting
 
     def place(self, qb, ws: str, x: int, y: int, w: int, h: int) -> bool:
         """Size and position first (while still hidden if it is), then one move onto the workspace."""
@@ -305,43 +430,29 @@ class Glue:
         self.children = [c for c in self.children if c.poll() is None]
         self.no_overlay()
         clients = hypr_json("clients") or []
-        qb = find_client(clients, QB_CLASSES)
-        if qb:
+        windows = qb_windows(clients)
+        pid = qb_pid()
+        if pid:
             self.refresh_adblock()
 
-        if time.time() - self.tabs_at > 1.0:
-            self.tabs = herdr_tab_info()
-            self.tabs_at = time.time()
-        mod = read_json(MOD_FILE)
-        tab = mod.get("tab")
-        if not tab or tab not in self.tabs:
-            # No (current) report from the mod: fall back to a tab named "Browser".
-            tab = next((tid for tid, (_s, name) in self.tabs.items() if name == "Browser"), tab)
-        elif mod.get("w") and mod.get("h"):
-            size = (float(mod["w"]), float(mod["h"]))
-            if size != self.last_mod_size:
-                self.mod_size = self.last_mod_size = size
-
-        self.active = bool(tab and tab in self.tabs)
-        if not tab:
-            self.hide(qb)
-            return
         if status is None:  # Herdr not running: keep the browser out of the way
-            self.hide(qb)
+            for qb in windows.values():
+                self.hide(qb)
             return
-        if tab not in self.tabs:
-            self.hide(qb)
-            self.missing_since = self.missing_since or time.time()
-            if time.time() - self.missing_since > 3:
-                # The Browser tab was closed: close the browser, once. A qutebrowser
-                # started later without a Browser tab (e.g. qbctl working in the
-                # background) is left alone, just kept hidden.
-                if qb and self.quit_for != tab:
-                    run("qutebrowser", ":quit", timeout=5)
-                self.quit_for = tab
-                self.missing_since = None
-            return
-        self.missing_since = None
+        if time.time() - self.tabs_at > 1.0:
+            info = herdr_tab_info()
+            if info is not None:  # Herdr didn't answer: keep what we knew
+                self.tabs = info
+                self.tabs_at = time.time()
+        reports = self.reports()
+        tabs = {t: r for t, r in reports.items() if t in self.tabs}  # the Browser tabs
+        # A Browser tab not drawn since a restart hasn't reported yet: go by its name.
+        tabs |= {t: {} for t, (_s, name) in self.tabs.items() if name == "Browser" and t not in tabs}
+        self.active = bool(tabs)
+        self.forget_gone(reports, windows, tabs)
+        self.match(tabs, windows, pid)
+        if self.deliver(tabs, windows, pid) and not pid:
+            self.start_qutebrowser()
 
         herdr_win = find_client(clients, ("herdr-app",))
         mon, visible = None, False
@@ -350,14 +461,26 @@ class Glue:
                 if m.get("activeWorkspace", {}).get("name") == herdr_win["workspace"]["name"]:
                     mon = m
                     visible = not m.get("specialWorkspace", {}).get("name")
-        want = visible and status.get("tab") == tab and not (status.get("overlays") or [])
-
-        if not want:
-            self.hide(qb)
+        tab = status.get("tab")
+        if not (visible and tab in tabs and not (status.get("overlays") or [])):
+            tab = None
+        wid = self.map.get(tab) if tab else None
+        for w, qb in windows.items():
+            if w != wid:
+                self.hide(qb)
+        if not tab:
             return
-        if not qb:
+        if not pid:
             self.start_qutebrowser()
             return
+        qb = windows.get(wid) if wid is not None else None
+        if not qb:
+            return  # its window is on its way
+        rep = tabs[tab]
+        if rep.get("w") and rep.get("h"):
+            reported = (float(rep["w"]), float(rep["h"]))
+            if reported != self.last_mod_size:
+                self.mod_size = self.last_mod_size = reported
 
         scale = (mon or {}).get("scale") or 1.0
         size = tuple(herdr_win["size"])
@@ -385,9 +508,9 @@ class Glue:
         tx, ty = round(herdr_win["at"][0] + x), round(herdr_win["at"][1] + y)
         if self.place(qb, ws, tx, ty, round(w), round(h)):
             self.schedule_verify()
-        if not self.shown:
+        if self.shown_addr != qb["address"]:
             dispatch(f"hl.dsp.focus({{ window = 'address:{qb['address']}' }})")
-            self.shown = True
+            self.shown_addr = qb["address"]
         if self.verify_due and time.time() >= self.verify_due:
             self.verify_due = 0.0
             self.run_verify(key, size)
@@ -407,8 +530,22 @@ def event_socket(sel: selectors.BaseSelector) -> socket.socket | None:
         return None
 
 
+def state_sig():
+    """Changes to the mods' reports or the waiting URLs."""
+    sig = []
+    for d in (TABS_DIR, PENDING_DIR):
+        try:
+            sig += sorted((f.name, f.stat().st_mtime) for f in d.iterdir())
+        except OSError:
+            pass
+    return sig
+
+
 def daemon() -> None:
     STATE_DIR.mkdir(parents=True, exist_ok=True)
+    TABS_DIR.mkdir(exist_ok=True)
+    PENDING_DIR.mkdir(exist_ok=True)
+    MOD_FILE.unlink(missing_ok=True)  # the single-tab report; the mods now write TABS_DIR
     glue = Glue()
     sel = selectors.DefaultSelector()
     events = event_socket(sel)
@@ -436,10 +573,7 @@ def daemon() -> None:
             status = herdr_status()
             sig = None if status is None else (status.get("tab"), json.dumps(status.get("overlays")),
                                                status.get("zoom"), status.get("layout"), status.get("space"))
-            try:
-                mod_sig = MOD_FILE.stat().st_mtime
-            except OSError:
-                mod_sig = None
+            mod_sig = state_sig()
             now = time.time()
             if (hypr_changed or sig != last_sig or mod_sig != last_mod or now >= next_full
                     or glue.verify_result is not None or (glue.verify_due and now >= glue.verify_due)):
@@ -454,7 +588,7 @@ def daemon() -> None:
 # ---------- commands ----------
 
 def report(tab: str, w: str, h: str) -> None:
-    write_json(MOD_FILE, {"tab": tab, "w": float(w), "h": float(h), "at": time.time()})
+    write_json(TABS_DIR / f"{tab}.json", {"tab": tab, "w": float(w), "h": float(h), "at": time.time()})
 
 
 def open_browser(url: str | None) -> None:
@@ -464,26 +598,33 @@ def open_browser(url: str | None) -> None:
         subprocess.Popen(["omarchy-launch-browser", *([url] if url else [])], start_new_session=True,
                          stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         return
-    # tabs-raja's command goes to the existing Browser tab, else makes one.
+    # tabs-raja's command goes to this space's Browser tab, else makes one here.
     out = run("herdr-app", "do", "tabs-raja.browser")
     if '"error"' in out:
-        tab = read_json(MOD_FILE).get("tab")
-        tabs = herdr_tab_info()
-        if tab and tab in tabs:
-            run("herdr-app", "do", "space.select", json.dumps({"id": tabs[tab][0]}))
-            run("herdr-app", "do", "tab.select", json.dumps({"id": tab}))
-        else:
-            run("herdr-app", "do", "tab.new", json.dumps({"name": "Browser", "mod": "browser"}))
-    if url:
-        # One page: the URL replaces what the page shows (Back returns). Sent as a
-        # command, which (with new_instance_open_target tab-silent) never activates
-        # the window; Hyprland would show the hidden workspace as an overlay.
-        # ";;" would split the command in two.
-        cmd = ":open " + url.replace(";;", "%3B%3B")
-        if not qb_send(cmd):
-            # Not running: it starts with its saved page, then loads this one there.
-            subprocess.Popen(["uwsm-app", "--", "qutebrowser", cmd], start_new_session=True,
+        run("herdr-app", "do", "tab.new", json.dumps({"name": "Browser", "mod": "browser"}))
+    if not url:
+        return
+    # That tab is now the shown one; a new one reports itself within moments.
+    tab, end = None, time.time() + 5
+    while time.time() < end:
+        t = (herdr_status() or {}).get("tab")
+        if t and ((TABS_DIR / f"{t}.json").exists() or (herdr_tab_info() or {}).get(t, ("", ""))[1] == "Browser"):
+            tab = t
+            break
+        time.sleep(0.05)
+    if tab is None:  # no Browser tab came up: the most recently used window
+        if not qb_send(":open " + url.replace(";;", "%3B%3B")):
+            subprocess.Popen(["uwsm-app", "--", "qutebrowser", url], start_new_session=True,
                              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        return
+    # The daemon loads it in that tab's window (one page: it replaces what the
+    # window shows; Back returns), starting qutebrowser or the window if needed.
+    # Sent as a command, which never activates the window (Hyprland would show
+    # the hidden workspace as an overlay).
+    PENDING_DIR.mkdir(parents=True, exist_ok=True)
+    tmp = PENDING_DIR / f".{tab}.tmp"
+    tmp.write_text(url)
+    tmp.replace(PENDING_DIR / tab)
 
 
 def qb_running() -> bool:
@@ -523,18 +664,22 @@ def set_theme(text: str) -> None:
     write_json(THEME_FILE, new)
     commands = [f":config-source {QB_THEME}"]
     if old.get("dark") != new["dark"]:
-        commands.append(":reload")
+        commands.append(":herdr-reload-all")
     qb_send(*commands)
 
 
 def show_status() -> None:
     st = herdr_status() or {}
+    tabs = herdr_tab_info() or {}
     print(json.dumps({
-        "mod": read_json(MOD_FILE),
+        "browser_tabs": {t: {"space": tabs.get(t, (None,))[0], "report": r}
+                         for t, r in Glue.reports(None).items()},
+        "windows": read_json(WINDOWS_FILE),
+        "pending": {f.name: f.read_text() for f in PENDING_DIR.glob("*")} if PENDING_DIR.is_dir() else {},
         "calibration": read_json(CALIB_FILE),
         "herdr_tab": st.get("tab"),
         "overlays": st.get("overlays"),
-        "qutebrowser": [{k: c.get(k) for k in ("address", "at", "size")} | {"workspace": c["workspace"]["name"]}
+        "qutebrowser": [{k: c.get(k) for k in ("address", "title", "at", "size")} | {"workspace": c["workspace"]["name"]}
                         for c in (hypr_json("clients") or []) if c.get("class") in QB_CLASSES],
         "measured_now": measure(),
     }, indent=2))
