@@ -1,5 +1,5 @@
 {
   "place": "none",
-  "title": "Quarto files",
+  "title": "Rendered documents",
   "overlay": { "kind": "popup", "at": "top", "offset": 40, "width": 640, "height": 500 }
 }

@@ -1,6 +1,7 @@
-// Find a Quarto file (.qmd) in the focused terminal's repo (else its folder) and preview it:
-// bin/qmd-view runs Quarto's live preview in the background and opens it in a browser app
-// window, which reloads on every save; closing the window stops the preview.
+// Find a Quarto (.qmd) or Markdown (.md) file in the focused terminal's repo (else its folder)
+// and preview it rendered, equations included: bin/qmd-view runs Quarto's live preview in the
+// background and opens it in Herdr's Browser tab, which reloads on every save; closing the
+// preview's tab stops it. (Annotate, Ctrl+Shift+M, shows Markdown as text for reviewing.)
 // Ctrl+Shift+Q (keys.json: "mod.open:qmd-picker").
 // Most recently changed files come first until you type; then a fuzzy match on the path,
 // file names first. Type to filter · ↑/↓ (ctrl+n/p) to move · Enter to open · Esc to close.
@@ -45,7 +46,7 @@ export default class QmdPicker extends View {
     this.at = 0;
     this.top = 0;
     this.query = "";
-    this.input = InputState.new({ placeholder: "Find a Quarto file…" });
+    this.input = InputState.new({ placeholder: "Find a Quarto or Markdown file…" });
     this.input.on("change", (_e, cx) => { this.query = this.input.value(); this.at = 0; this.top = 0; cx.notify(); });
     this.input.on("submit", (_e, cx) => this.open(this.matches()[this.at]));
     this.input.focus();
@@ -62,7 +63,8 @@ export default class QmdPicker extends View {
       this.root = repo ? git.stdout.trim() : cwd;
       // Outside a repo nothing is ignored, so keep the walk shallow (a home folder is big).
       const depth = repo ? [] : ["--max-depth", this.root === home() ? "3" : "6"];
-      const r = await exec("rg", ["--files", "--hidden", "--sortr", "modified", "--iglob", "*.qmd",
+      const r = await exec("rg", ["--files", "--hidden", "--sortr", "modified",
+        "--iglob", "*.qmd", "--iglob", "*.md", "--iglob", "*.markdown",
         "--glob", "!.git/", "--glob", "!.quarto/", "--glob", "!node_modules/", ...depth], { cwd: this.root, timeout: 20000 });
       this.files = r.stdout.split("\n").filter(Boolean).slice(0, MAX);
       this.state = this.files.length ? "ready" : "empty";
@@ -99,8 +101,8 @@ export default class QmdPicker extends View {
     const h = home();
     const short = (d) => (d && d.startsWith(`${h}/`) ? `~${d.slice(h.length)}` : d ?? "");
     const message = {
-      loading: "Listing Quarto files…",
-      empty: "No Quarto files here.",
+      loading: "Listing Quarto and Markdown files…",
+      empty: "No Quarto or Markdown files here.",
       remote: "Only terminals on this computer for now.",
       error: `Couldn't list files: ${this.error}`,
     }[this.state] ?? (list.length ? null : "No match.");
@@ -130,7 +132,7 @@ export default class QmdPicker extends View {
         cx.notify();
       })
       .child(h_flex().items_center().gap(8)
-        .child(div().text_size(15).font_semibold().text_color(t.foreground).child("Preview a Quarto file"))
+        .child(div().text_size(15).font_semibold().text_color(t.foreground).child("Preview a document (Quarto or Markdown)"))
         .child(div().flex_1().min_w(0).truncate().text_size(11.5).text_color(t.dim).child(this.root ? short(this.root) : ""))
         .child(div().text_size(11).text_color(t.dim).child(this.state === "ready" ? `${list.length} of ${this.files.length}` : "")))
       .child(h_flex().h(36).flex_none().px(10).gap(8).items_center().rounded(9).border_1().border_color(t.accent).bg(t.background)

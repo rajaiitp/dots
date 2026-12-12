@@ -1,31 +1,64 @@
 #!/usr/bin/env bash
-# qmd-view FILE.qmd: Quarto's live preview of FILE in a browser app window.
-# Quarto renders the file and renders it again on every save; the window
-# reloads by itself. Closing the window stops the preview. Opening a file that
-# is already being previewed focuses its window.
+# qmd-view FILE: Quarto's live preview of FILE (.qmd, or plain Markdown such as
+# a .md with $…$ math) in Herdr's Browser tab (qutebrowser, through web-open),
+# or in a browser app window when the Herdr app isn't running.
+# Quarto renders the file and renders it again on every save; the page reloads
+# by itself. Closing the preview's tab (or window) stops the preview. Opening a
+# file that is already being previewed shows its tab (or window).
 # A failed render keeps the last good page and sends a notification.
+# For plain Markdown, the HTML Quarto writes next to the file is removed when
+# the preview stops (unless it was there before).
 set -u
 
-file=$(realpath -- "${1:?usage: qmd-view FILE.qmd}") || exit 1
+file=$(realpath -- "${1:?usage: qmd-view FILE.qmd|FILE.md}") || exit 1
 
 # A file a project only includes (a paper's section) previews as the document
-# the project renders.
+# the project renders; a project keeps its renders in its own output folder.
 inputs=$(quarto inspect "$(dirname -- "$file")" 2>/dev/null | jq -r '.files.input[]?')
-if [[ -n $inputs ]] && ! grep -qxF -- "$file" <<<"$inputs"; then
-    file=$(head -n 1 <<<"$inputs")
+in_project=
+if [[ -n $inputs ]]; then
+    in_project=1
+    grep -qxF -- "$file" <<<"$inputs" || file=$(head -n 1 <<<"$inputs")
 fi
 dir=$(dirname -- "$file")
 cd -- "$dir" || exit 1
 
 note() { notify-send -a Quarto "$@"; }
+webopen=$HOME/.config/qutebrowser/web-open
+qbctl=$(command -v qbctl || echo "$HOME/.local/bin/qbctl")
 
 state=${XDG_RUNTIME_DIR:-/tmp}/qmd-view
 mkdir -p -- "$state"
 key=$state/$(printf '%s' "$file" | sha1sum | cut -c1-12)
 
+# Herdr's Browser tab while the Herdr app runs, else a browser app window.
+if pgrep -x herdr-app >/dev/null; then mode=tab; else mode=window; fi
+
+# Numbers of the qutebrowser tabs showing URL's preview server (none: empty).
+# qbctl starts qutebrowser when it isn't running, so check that first.
+preview_tabs() {
+    pgrep -x qutebrowser >/dev/null || return 0
+    local port=${1##*:}
+    port=${port%%/*}
+    timeout 10 "$qbctl" tabs 2>/dev/null | jq -r --arg p "$port" \
+        '.[]? | select(.url | test("^https?://(localhost|127\\.0\\.0\\.1):" + $p + "(/|$)")) | .n'
+}
+
+# Already being previewed: show it.
 open_window() { [[ -s $key.window ]] && hyprctl clients -j | jq -e --arg a "$(<"$key.window")" 'any(.[]; .address == $a)' >/dev/null; }
 if open_window; then
     hyprctl dispatch "hl.dsp.focus({ window = \"address:$(<"$key.window")\" })" >/dev/null
+    exit 0
+fi
+if [[ -s $key.url && -s $key.pid ]] && kill -0 "$(<"$key.pid")" 2>/dev/null; then
+    url=$(<"$key.url")
+    n=$(preview_tabs "$url" | head -n 1)
+    if [[ -n $n ]]; then
+        timeout 10 "$qbctl" tab "$n" >/dev/null 2>&1
+        "$webopen"
+    else
+        "$webopen" "$url"
+    fi
     exit 0
 fi
 
@@ -35,11 +68,21 @@ if [[ -z ${QUARTO_PYTHON:-} && -x $root/.venv/bin/python ]]; then
     export QUARTO_PYTHON=$root/.venv/bin/python
 fi
 
+# Plain Markdown outside a project: Quarto writes NAME.html and NAME_files/
+# next to the file and leaves them; remove the ones the preview creates.
+created=()
+if [[ -z $in_project && $file =~ \.(md|markdown)$ ]]; then
+    base=${file%.*}
+    [[ -e $base.html ]] || created+=("$base.html")
+    [[ -e ${base}_files ]] || created+=("${base}_files")
+fi
+
 # Quarto runs in its own process group: its launcher starts the real process
 # as a child, and stopping the preview has to stop both.
 setsid quarto preview "$file" --to html --no-browser >"$key.log" 2>&1 &
 preview=$!
-trap 'kill -- -"$preview" 2>/dev/null; pkill -P $$; rm -f -- "$key".*' EXIT
+printf '%s\n' "$$" >"$key.pid"
+trap 'kill -- -"$preview" 2>/dev/null; pkill -P $$; rm -f -- "$key".*; (( ${#created[@]} )) && rm -rf -- "${created[@]}"' EXIT
 
 note -t 4000 "Rendering ${file##*/}" "The preview opens when the first render is done."
 url=
@@ -53,22 +96,27 @@ if [[ -z $url ]]; then
     exit 1
 fi
 
-# The app window's class names the host but not the port, so tell this
-# preview's window from others by its address.
-before=$(hyprctl clients -j | jq -c '[.[].address]')
-omarchy-launch-webapp "$url" >/dev/null 2>&1
-window=
-for _ in $(seq 60); do
-    window=$(hyprctl clients -j | jq -r --argjson before "$before" \
-        'first(.[] | select((.class | test("localhost")) and (.address as $a | $before | index($a) | not))) | .address // empty')
-    [[ -n $window ]] && break
-    sleep 0.25
-done
-if [[ -z $window ]]; then
-    note -u critical "Preview window didn't open: ${file##*/}" "$url"
-    exit 1
+if [[ $mode == tab ]]; then
+    "$webopen" "$url"
+    printf '%s\n' "$url" >"$key.url"
+else
+    # The app window's class names the host but not the port, so tell this
+    # preview's window from others by its address.
+    before=$(hyprctl clients -j | jq -c '[.[].address]')
+    omarchy-launch-webapp "$url" >/dev/null 2>&1
+    window=
+    for _ in $(seq 60); do
+        window=$(hyprctl clients -j | jq -r --argjson before "$before" \
+            'first(.[] | select((.class | test("localhost")) and (.address as $a | $before | index($a) | not))) | .address // empty')
+        [[ -n $window ]] && break
+        sleep 0.25
+    done
+    if [[ -z $window ]]; then
+        note -u critical "Preview window didn't open: ${file##*/}" "$url"
+        exit 1
+    fi
+    printf '%s\n' "$window" >"$key.window"
 fi
-printf '%s\n' "$window" >"$key.window"
 
 # Later renders: the page keeps the last good render, so report failures,
 # once per render (a failure prints several ERROR lines; the first says why).
@@ -79,6 +127,23 @@ tail -n 0 -F -- "$key.log" 2>/dev/null | sed -u 's/\x1b\[[0-9;]*m//g' | grep --l
         note "Render failed: ${file##*/}" "${line#ERROR: }"
     done &
 
-# Stop when the window closes. Hyprland reports addresses without the 0x.
-socat -U - "UNIX-CONNECT:$XDG_RUNTIME_DIR/hypr/$HYPRLAND_INSTANCE_SIGNATURE/.socket2.sock" |
-    grep -q -m 1 "^closewindow>>${window#0x}\$"
+if [[ $mode == tab ]]; then
+    # Stop once no qutebrowser tab shows the preview: checked every 5 s, two
+    # misses in a row, with the first minute allowed for the tab to appear.
+    seen= misses=0 start=$SECONDS
+    while kill -0 "$preview" 2>/dev/null; do
+        sleep 5
+        if [[ -n $(preview_tabs "$url") ]]; then
+            seen=1 misses=0
+            continue
+        fi
+        (( misses += 1 ))
+        if (( misses >= 2 )) && [[ -n $seen || $(( SECONDS - start )) -gt 60 ]]; then
+            break
+        fi
+    done
+else
+    # Stop when the window closes. Hyprland reports addresses without the 0x.
+    socat -U - "UNIX-CONNECT:$XDG_RUNTIME_DIR/hypr/$HYPRLAND_INSTANCE_SIGNATURE/.socket2.sock" |
+        grep -q -m 1 "^closewindow>>${window#0x}\$"
+fi
