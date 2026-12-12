@@ -9,10 +9,13 @@
 // Open it with Ctrl+Shift+B, the + menu's "Browser" row, or `herdr-browser open URL`;
 // all of them go to the existing Browser tab when there is one (tabs-raja's
 // openBrowserTab), so there is only ever one.
+//
+// It also hands Herdr's theme (light/dark and colours) to the helper, which
+// makes qutebrowser follow it (~/.config/qutebrowser/herdr_theme.py).
 
 import { View, div } from "gpui-kit";
 import { v_flex } from "gpui-base";
-import { theme, panes, spaces, exec, home, notify, readTextFile, writeTextFile } from "herdr";
+import { theme, settings, panes, spaces, exec, home, notify, readTextFile, writeTextFile } from "herdr";
 
 const MARK = "#fe01fd";
 const HELPER = `${home()}/.local/bin/herdr-browser`;
@@ -28,7 +31,24 @@ export default class Browser extends View {
     exec("systemctl", ["--user", "start", "herdr-browser.service"], { timeout: 10000 }).catch(() => {});
     // Report again now and then, so the helper picks this tab up even if it was
     // restarted or missed a report. Size changes are reported at once.
-    cx.timer.every(10000, () => this.report(true));
+    // The theme is checked then too, for changes while this tab isn't drawn.
+    cx.timer.every(10000, () => { this.report(true); this.reportTheme(); });
+  }
+
+  // Herdr's theme for qutebrowser; the helper is only run when it changed.
+  reportTheme() {
+    const colors = theme();
+    const set = settings().dark;
+    // settings().dark is the appearance now; else judge by the background.
+    const rgb = /^#([0-9a-f]{2})([0-9a-f]{2})([0-9a-f]{2})/i.exec(colors.background ?? "");
+    const dark = typeof set === "boolean" ? set
+      : rgb ? (0.299 * parseInt(rgb[1], 16) + 0.587 * parseInt(rgb[2], 16) + 0.114 * parseInt(rgb[3], 16)) < 128 : true;
+    const text = JSON.stringify({ dark, colors });
+    if (text === this.themeSent) return;
+    this.themeSent = text;
+    exec(HELPER, ["theme", text], { timeout: 20000 })
+      .then((r) => r.code === 0 || notify({ title: "Browser", body: `Theme not applied: ${r.stderr || r.code}`, level: "error" }))
+      .catch(() => { this.themeSent = null; });
   }
 
   report(force = false) {
@@ -48,6 +68,7 @@ export default class Browser extends View {
 
   render(cx) {
     const t = theme();
+    this.reportTheme();
     const me = panes().find((p) => p.mod === "browser" && p.focused) ?? panes().find((p) => p.mod === "browser");
     if (me && me.tab !== this.tab) {
       this.tab = me.tab;
