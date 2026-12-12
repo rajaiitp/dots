@@ -25,9 +25,12 @@ Speed:
     is a single move onto the workspace: no flash at the old size.
 
   herdr-browser daemon            the loop (user service herdr-browser)
-  herdr-browser open [URL]        show the Browser tab (make it if needed); URL in a new qutebrowser tab
+  herdr-browser open [URL]        show the Browser tab (make it if needed); URL loads in its page
   herdr-browser report TAB W H    the mod reports its tab id and size (logical px)
+  herdr-browser theme JSON        the mod reports Herdr's theme ({dark, colors}); qutebrowser follows
   herdr-browser status            what the helper sees, for debugging
+
+qutebrowser shows one page (no tabs): pages sent here load in it.
 """
 
 from __future__ import annotations
@@ -46,6 +49,9 @@ from pathlib import Path
 STATE_DIR = Path(os.environ.get("XDG_STATE_HOME", Path.home() / ".local/state")) / "herdr-browser"
 MOD_FILE = STATE_DIR / "mod.json"
 CALIB_FILE = STATE_DIR / "calibration.json"
+THEME_FILE = STATE_DIR / "theme.json"  # Herdr's theme, read by ~/.config/qutebrowser/herdr_theme.py
+QB_THEME = Path.home() / ".config/qutebrowser/herdr_theme.py"
+QB_RUNTIME = Path(os.environ.get("XDG_RUNTIME_DIR", f"/run/user/{os.getuid()}")) / "qutebrowser"
 HERDR_SOCK = Path(os.environ.get("HERDR_APP_HOME", Path.home() / ".config/herdr-app")) / "herdr-app.sock"
 HIDDEN = "special:herdrweb"
 ADBLOCK_CACHE = Path.home() / ".local/share/qutebrowser/adblock-cache.dat"
@@ -469,13 +475,56 @@ def open_browser(url: str | None) -> None:
         else:
             run("herdr-app", "do", "tab.new", json.dumps({"name": "Browser", "mod": "browser"}))
     if url:
-        # tab-silent: never activate the window (Hyprland would show the hidden
-        # workspace as an overlay); the Browser tab shows it.
-        if subprocess.run(["pgrep", "-x", "qutebrowser"], capture_output=True).returncode == 0:
-            run("qutebrowser", "--target", "tab-silent", url, timeout=10)
-        else:
-            subprocess.Popen(["uwsm-app", "--", "qutebrowser", "--target", "tab-silent", url], start_new_session=True,
+        # One page: the URL replaces what the page shows (Back returns). Sent as a
+        # command, which (with new_instance_open_target tab-silent) never activates
+        # the window; Hyprland would show the hidden workspace as an overlay.
+        # ";;" would split the command in two.
+        cmd = ":open " + url.replace(";;", "%3B%3B")
+        if not qb_send(cmd):
+            # Not running: it starts with its saved page, then loads this one there.
+            subprocess.Popen(["uwsm-app", "--", "qutebrowser", cmd], start_new_session=True,
                              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+
+def qb_running() -> bool:
+    return subprocess.run(["pgrep", "-x", "qutebrowser"], capture_output=True).returncode == 0
+
+
+def qb_send(*commands: str) -> bool:
+    """Run qutebrowser commands in the running instance (False if none runs).
+    Straight to its IPC socket: no second qutebrowser process to start."""
+    if not qb_running():
+        return False
+    msg = json.dumps({"args": list(commands), "target_arg": None, "protocol_version": 1,
+                      "cwd": str(Path.home())}) + "\n"
+    for path in sorted(QB_RUNTIME.glob("ipc-*"), key=lambda p: p.stat().st_mtime, reverse=True):
+        try:
+            with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as s:
+                s.settimeout(3)
+                s.connect(str(path))
+                s.sendall(msg.encode())
+            return True
+        except OSError:
+            continue
+    run("qutebrowser", *commands, timeout=15)
+    return True
+
+
+def set_theme(text: str) -> None:
+    """The browser mod's report of Herdr's theme: {"dark": bool, "colors": {name: "#rrggbb"}}.
+    Saved for herdr_theme.py; a running qutebrowser re-sources it, and reloads
+    the page when light/dark flips (pages pick the scheme up when they load)."""
+    new = json.loads(text)
+    if not isinstance(new.get("dark"), bool) or not isinstance(new.get("colors"), dict):
+        sys.exit("herdr-browser theme: expected {\"dark\": bool, \"colors\": {...}}")
+    old = read_json(THEME_FILE)
+    if new == old:
+        return
+    write_json(THEME_FILE, new)
+    commands = [f":config-source {QB_THEME}"]
+    if old.get("dark") != new["dark"]:
+        commands.append(":reload")
+    qb_send(*commands)
 
 
 def show_status() -> None:
@@ -501,6 +550,8 @@ if __name__ == "__main__":
         report(*args[1:])
     elif args[0] == "open":
         open_browser(args[1] if len(args) > 1 and args[1] else None)
+    elif args[0] == "theme" and len(args) == 2:
+        set_theme(args[1])
     elif args[0] == "status":
         show_status()
     else:

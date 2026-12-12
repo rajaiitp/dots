@@ -8,10 +8,10 @@
 # Change keys.json and restart qutebrowser (or :config-source) to follow.
 #
 # Left to the browser, because they matter more there:
-#   zoom (Ctrl +/-/=/0), Alt+1..9 (browser tabs by number; Herdr spaces stay
-#   on Ctrl+Shift+PgUp/PgDn), pane movement (Alt+h/j/k/l, Alt+arrows: the
+#   zoom (Ctrl +/-/=/0), pane movement (Alt+h/j/k/l, Alt+arrows: the
 #   Browser tab is a single pane), and any key config.py binds explicitly
 #   after sourcing this file (those win).
+# Alt+1..9 switch Herdr spaces here too: the browser has no tabs to number.
 #
 # Sourced from config.py with config.source("herdr_keys.py").
 
@@ -20,7 +20,7 @@ import os
 import re
 
 _KEYS = os.path.expanduser(os.environ.get("HERDR_APP_HOME", "~/.config/herdr-app") + "/keys.json")
-_SKIP_COMMANDS = {"app.zoom_in", "app.zoom_out", "app.zoom_reset", "space.select", "pane.go", "pane.swap"}
+_SKIP_COMMANDS = {"app.zoom_in", "app.zoom_out", "app.zoom_reset", "pane.go", "pane.swap"}
 # A "command:value" shortcut passes value as the command's first argument.
 _FIRST_ARG = {
     "space.select": "index", "tab.select": "index", "mod.open": "name", "layout.toggle": "id",
