@@ -1,0 +1,8 @@
+# plannotator-tui: the Markdown viewer/reviewer behind Herdr's Annotate mod
+# (Ctrl+Shift+M, links to .md files). Run `plannotator-tui config` to see every
+# setting with its default.
+
+[ui]
+# Wrap documents at the full width of the tab (the default, 80, keeps a
+# narrow column centred in wide tabs).
+doc_width = 0

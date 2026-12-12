@@ -748,8 +748,9 @@ setup_symlinks() {
     component_is_selected terminal_ghostty && dirs+=(ghostty)
     component_is_selected shell_zsh && dirs+=(zsh)
     # Herdr's folders also hold its sockets and app-written state;
-    # .gitignore keeps only the personal config.
-    component_is_selected herdr_config && dirs+=(herdr herdr-app herdr-core)
+    # .gitignore keeps only the personal config. plannotator-tui is the
+    # Markdown viewer behind Herdr's Annotate mod.
+    component_is_selected herdr_config && dirs+=(herdr herdr-app herdr-core plannotator-tui)
     component_is_selected herdr_resume && dirs+=(herdr-resume)
     if app_is_selected desktop; then
         # Linux/Wayland desktop
@@ -970,7 +971,7 @@ uninstall_symlinks() {
     component_is_selected shell_zsh && dirs+=(zsh)
     component_is_selected tuicr_skill && dirs+=(tuicr)
     component_is_selected tuios_config && dirs+=(tuios)
-    component_is_selected herdr_config && dirs+=(herdr herdr-app herdr-core)
+    component_is_selected herdr_config && dirs+=(herdr herdr-app herdr-core plannotator-tui)
     component_is_selected herdr_resume && dirs+=(herdr-resume)
     if app_is_selected network; then
         network=1
