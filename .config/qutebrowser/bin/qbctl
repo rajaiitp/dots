@@ -276,7 +276,9 @@ def cmd_tabs(_a):
 
 
 def cmd_tab(a):
-    send(f":tab-focus {a.n}")
+    # --no-last: focusing the tab that is already current must not jump to the
+    # previously used tab (qutebrowser's default for an interactive toggle).
+    send(f":tab-focus --no-last {a.n}")
     print(json.dumps({"ok": True}))
 
 
