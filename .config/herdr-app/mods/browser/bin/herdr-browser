@@ -159,6 +159,17 @@ def dispatch(lua: str) -> None:
     hypr(f"dispatch {lua}")
 
 
+def focus_window(address: str) -> None:
+    """Give a window the keyboard without moving the mouse pointer: Hyprland warps
+    the pointer to the centre of a window it focuses, unless cursor.no_warps is
+    on, so it is switched on for just this call (and back to your setting)."""
+    opt = hypr_json("getoption cursor:no_warps") or {}
+    keep = "true" if opt.get("bool") or opt.get("int") else "false"
+    hypr("eval hl.config({ cursor = { no_warps = true } }); "
+         f"hl.dispatch(hl.dsp.focus({{ window = 'address:{address}' }})); "
+         f"hl.config({{ cursor = {{ no_warps = {keep} }} }})")
+
+
 def read_json(path: Path) -> dict:
     try:
         return json.loads(path.read_text())
@@ -513,7 +524,7 @@ class Glue:
         if self.place(qb, ws, tx, ty, round(w), round(h)):
             self.schedule_verify()
         if self.shown_addr != qb["address"]:
-            dispatch(f"hl.dsp.focus({{ window = 'address:{qb['address']}' }})")
+            focus_window(qb["address"])
             self.shown_addr = qb["address"]
         if self.verify_due and time.time() >= self.verify_due:
             self.verify_due = 0.0
