@@ -28,7 +28,7 @@
     ]
   },
   "defaultThinkingLevel": "xhigh",
-  "lastChangelogVersion": "1.9.0",
+  "lastChangelogVersion": "1.10.0",
   "hideThinkingBlock": false,
   "defaultProvider": "anthropic",
   "defaultModel": "claude-opus-5-5",
@@ -38,5 +38,21 @@
     "{\"source\":\"npm:pi-powerline-footer\",\"scope\":\"user\"}": "0.22.0",
     "{\"source\":\"npm:pi-web-access\",\"scope\":\"user\"}": "0.48.0",
     "{\"source\":\"npm:@llblab/pi-claude-usage\",\"scope\":\"user\"}": "0.2.5"
+  },
+  "compaction": {
+    "modelOverrides": {
+      "anthropic/claude-opus-5-5": {
+        "reserveTokens": 500000
+      },
+      "anthropic/claude-fable-5": {
+        "reserveTokens": 500000
+      },
+      "anthropic/claude-fable-5-1": {
+        "reserveTokens": 500000
+      },
+      "anthropic/claude-fable-5-2": {
+        "reserveTokens": 500000
+      }
+    }
   }
 }
