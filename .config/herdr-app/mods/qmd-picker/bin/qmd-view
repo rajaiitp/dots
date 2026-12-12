@@ -13,6 +13,10 @@
 # the preview stops (unless it was there before).
 set -u
 
+# The Herdr space this was opened from, taken now: rendering can take a while,
+# and the preview belongs in that space's Browser tab even if you've moved on.
+space=$("$HOME/.local/bin/herdr-browser" space 2>/dev/null)
+
 file=$(realpath -- "${1:?usage: qmd-view FILE.qmd|FILE.md}") || exit 1
 
 # A file a project only includes (a paper's section) previews as the document
@@ -55,7 +59,7 @@ if open_window; then
     exit 0
 fi
 if [[ -s $key.url && -s $key.pid ]] && kill -0 "$(<"$key.pid")" 2>/dev/null; then
-    "$webopen" "$(<"$key.url")"  # in this space's Browser tab
+    "$webopen" --space "$space" "$(<"$key.url")"  # in that space's Browser tab
     exit 0
 fi
 
@@ -118,7 +122,7 @@ if [[ -z $url ]]; then
 fi
 
 if [[ $mode == tab ]]; then
-    "$webopen" "$url"
+    "$webopen" --space "$space" "$url"
     printf '%s\n' "$url" >"$key.url"
 else
     # The app window's class names the host but not the port, so tell this

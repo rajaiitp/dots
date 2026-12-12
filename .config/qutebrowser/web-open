@@ -1,13 +1,21 @@
 #!/usr/bin/env bash
-# web-open [URL]: show qutebrowser in the Herdr desktop app's Browser tab,
-# opening URL there as a new qutebrowser tab. Used by the Herdr Web mod
-# ("Open in browser", bookmarks marked browser: true) and by scripts.
+# web-open [--space ID] [URL]: show the Herdr desktop app's Browser tab for the
+# current space (made there if needed), opening URL in its page. Used by the
+# Herdr Web mod ("Open in browser", bookmarks marked browser: true) and by scripts.
 # Without the Herdr window it falls back to the default browser.
 # See ~/.local/bin/herdr-browser.
 #
-#   web-open                      show the Browser tab
-#   web-open https://example.com  open the page there
-#   web-open --hide               no-op (kept for old callers)
+#   web-open                          show this space's Browser tab
+#   web-open https://example.com      open the page there
+#   web-open --space ID URL           for space ID (`herdr-browser space`, taken
+#                                     when a slow job started): if you have moved
+#                                     on, it opens there without switching
+#   web-open --hide                   no-op (kept for old callers)
 set -u
 [[ ${1:-} == --hide ]] && exit 0
-exec "$HOME/.local/bin/herdr-browser" open "${1:-}"
+space=()
+if [[ ${1:-} == --space ]]; then
+    space=(--space "${2:-}")
+    shift 2 || shift $#
+fi
+exec "$HOME/.local/bin/herdr-browser" open "${space[@]}" "${1:-}"

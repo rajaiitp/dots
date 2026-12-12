@@ -30,6 +30,10 @@ Speed:
 
   herdr-browser daemon            the loop (user service herdr-browser)
   herdr-browser open [URL]        show this space's Browser tab (make it if needed); URL loads in its page
+  herdr-browser open --space ID [URL]
+                                  the same for space ID (from `space`); if you have moved on to
+                                  another space, it loads there without switching, and says so
+  herdr-browser space             the current Herdr space's id (remember it before a slow job)
   herdr-browser report TAB W H    a mod reports its tab id and size (logical px)
   herdr-browser theme JSON        the mod reports Herdr's theme ({dark, colors}); qutebrowser follows
   herdr-browser status            what the helper sees, for debugging
@@ -591,13 +595,19 @@ def report(tab: str, w: str, h: str) -> None:
     write_json(TABS_DIR / f"{tab}.json", {"tab": tab, "w": float(w), "h": float(h), "at": time.time()})
 
 
-def open_browser(url: str | None) -> None:
+def open_browser(url: str | None, space: str | None = None) -> None:
     run("systemctl", "--user", "start", "herdr-browser.service", timeout=5)
-    if herdr_status() is None:
+    status = herdr_status()
+    if status is None:
         # No Herdr window: fall back to the default browser.
         subprocess.Popen(["omarchy-launch-browser", *([url] if url else [])], start_new_session=True,
                          stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         return
+    if space and space != status.get("space"):
+        spaces = {s["id"]: s.get("name") or "another space" for s in (herdr({"ls": {}}) or {}).get("spaces", [])}
+        if space in spaces:
+            open_in_space(url, space, spaces[space])
+            return
     # tabs-raja's command goes to this space's Browser tab, else makes one here.
     out = run("herdr-app", "do", "tabs-raja.browser")
     if '"error"' in out:
@@ -617,14 +627,39 @@ def open_browser(url: str | None) -> None:
             subprocess.Popen(["uwsm-app", "--", "qutebrowser", url], start_new_session=True,
                              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         return
-    # The daemon loads it in that tab's window (one page: it replaces what the
-    # window shows; Back returns), starting qutebrowser or the window if needed.
-    # Sent as a command, which never activates the window (Hyprland would show
-    # the hidden workspace as an overlay).
+    queue_url(tab, url)
+
+
+def queue_url(tab: str, url: str) -> None:
+    """The daemon loads it in that tab's window (one page: it replaces what the
+    window shows; Back returns), starting qutebrowser or the window if needed.
+    Sent as a command, which never activates the window (Hyprland would show
+    the hidden workspace as an overlay)."""
     PENDING_DIR.mkdir(parents=True, exist_ok=True)
     tmp = PENDING_DIR / f".{tab}.tmp"
     tmp.write_text(url)
     tmp.replace(PENDING_DIR / tab)
+
+
+def open_in_space(url: str | None, space: str, name: str) -> None:
+    """A page for a space you have since left (e.g. a slow render): into that
+    space's Browser tab (made there without switching to it), and a note."""
+    def browser_tab():
+        reported = set(Glue.reports(None))
+        return next((t for t, (s, n) in (herdr_tab_info() or {}).items()
+                     if s == space and (t in reported or n == "Browser")), None)
+    tab = browser_tab()
+    if not tab:
+        run("herdr-app", "do", "tab.new", json.dumps({"name": "Browser", "mod": "browser", "space": space, "focus": False}))
+        end = time.time() + 5
+        while not tab and time.time() < end:
+            time.sleep(0.1)
+            tab = browser_tab()
+    if not tab or not url:
+        return
+    queue_url(tab, url)
+    subprocess.run(["notify-send", "-a", "Browser", f"Opened in {name}",
+                    f"{url}\nIn that space's Browser tab."], capture_output=True, timeout=5)
 
 
 def qb_running() -> bool:
@@ -694,7 +729,13 @@ if __name__ == "__main__":
     elif args[0] == "report" and len(args) == 4:
         report(*args[1:])
     elif args[0] == "open":
-        open_browser(args[1] if len(args) > 1 and args[1] else None)
+        rest = args[1:]
+        space = None
+        if rest[:1] == ["--space"] and len(rest) >= 2:
+            space, rest = rest[1] or None, rest[2:]
+        open_browser(rest[0] if rest and rest[0] else None, space)
+    elif args[0] == "space":
+        print((herdr_status() or {}).get("space") or "")
     elif args[0] == "theme" and len(args) == 2:
         set_theme(args[1])
     elif args[0] == "status":
