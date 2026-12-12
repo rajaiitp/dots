@@ -3,8 +3,11 @@
 # a .md with $…$ math) in Herdr's Browser tab (qutebrowser, through web-open),
 # or in a browser app window when the Herdr app isn't running.
 # Quarto renders the file and renders it again on every save; the page reloads
-# by itself. Closing the preview's tab (or window) stops the preview. Opening a
-# file that is already being previewed shows its tab (or window).
+# by itself. The preview stops a minute after the browser stopped showing it
+# (or when its window closes). Opening a file that is already being previewed
+# shows it again.
+# Light/dark follows the browser (and so Herdr's theme), with Herdr's
+# background and text colours, unless the document or its project picks a theme.
 # A failed render keeps the last good page and sends a notification.
 # For plain Markdown, the HTML Quarto writes next to the file is removed when
 # the preview stops (unless it was there before).
@@ -68,6 +71,29 @@ if [[ -z ${QUARTO_PYTHON:-} && -x $root/.venv/bin/python ]]; then
     export QUARTO_PYTHON=$root/.venv/bin/python
 fi
 
+# A light and a dark look; the page shows the one the browser prefers. The
+# current Herdr appearance gets Herdr's background and text colours (written
+# by the browser mod). Only when the document (or its project) picks no theme
+# of its own: a metadata file would override it.
+: >"$key.meta.yml"
+if ! quarto inspect "$file" 2>/dev/null | jq -e '.formats.html.metadata.theme // empty' >/dev/null; then
+    herdr_theme=${XDG_STATE_HOME:-$HOME/.local/state}/herdr-browser/theme.json
+    if [[ -s $herdr_theme ]] && jq -e '.colors.background and .colors.foreground' "$herdr_theme" >/dev/null 2>&1; then
+        jq -r '"/*-- scss:defaults --*/", "$body-bg: \(.colors.background[0:7]);", "$body-color: \(.colors.foreground[0:7]);"' \
+            "$herdr_theme" >"$key.herdr.scss"
+        [[ $(jq -r .dark "$herdr_theme") == true ]] && dark_extra=", $key.herdr.scss" || light_extra=", $key.herdr.scss"
+    fi
+    printf 'theme:\n  light: [default%s]\n  dark: [darkly%s]\nrespect-user-color-scheme: true\n' \
+        "${light_extra:-}" "${dark_extra:-}" >>"$key.meta.yml"
+fi
+# Markdown written for GitHub draws ```mermaid blocks as diagrams; Quarto
+# needs a filter for that (github-mermaid.lua).
+if [[ $file =~ \.(md|markdown)$ ]] && grep -q '^[[:space:]]*```[[:space:]]*mermaid[[:space:]]*$' "$file"; then
+    printf 'filters:\n  - %s\n' "$(dirname -- "$(realpath -- "$0")")/../github-mermaid.lua" >>"$key.meta.yml"
+fi
+meta=()
+[[ -s $key.meta.yml ]] && meta=(--metadata-file "$key.meta.yml")
+
 # Plain Markdown outside a project: Quarto writes NAME.html and NAME_files/
 # next to the file and leaves them; remove the ones the preview creates.
 created=()
@@ -79,10 +105,11 @@ fi
 
 # Quarto runs in its own process group: its launcher starts the real process
 # as a child, and stopping the preview has to stop both.
-setsid quarto preview "$file" --to html --no-browser >"$key.log" 2>&1 &
+setsid quarto preview "$file" --to html --no-browser "${meta[@]}" >"$key.log" 2>&1 &
 preview=$!
 printf '%s\n' "$$" >"$key.pid"
 trap 'kill -- -"$preview" 2>/dev/null; pkill -P $$; rm -f -- "$key".*; (( ${#created[@]} )) && rm -rf -- "${created[@]}"' EXIT
+trap 'exit 1' TERM INT HUP  # being stopped cleans up too
 
 note -t 4000 "Rendering ${file##*/}" "The preview opens when the first render is done."
 url=
@@ -128,17 +155,14 @@ tail -n 0 -F -- "$key.log" 2>/dev/null | sed -u 's/\x1b\[[0-9;]*m//g' | grep --l
     done &
 
 if [[ $mode == tab ]]; then
-    # Stop once no qutebrowser tab shows the preview: checked every 5 s, two
-    # misses in a row, with the first minute allowed for the tab to appear.
-    seen= misses=0 start=$SECONDS
+    # Stop once the browser hasn't shown the preview for a minute (checked every
+    # 5 s): it shows one page, and Back from another page should still find it.
+    last_seen=$SECONDS
     while kill -0 "$preview" 2>/dev/null; do
         sleep 5
         if [[ -n $(preview_tabs "$url") ]]; then
-            seen=1 misses=0
-            continue
-        fi
-        (( misses += 1 ))
-        if (( misses >= 2 )) && [[ -n $seen || $(( SECONDS - start )) -gt 60 ]]; then
+            last_seen=$SECONDS
+        elif (( SECONDS - last_seen > 60 )); then
             break
         fi
     done

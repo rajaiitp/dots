@@ -1,7 +1,8 @@
 // Find a Quarto (.qmd) or Markdown (.md) file in the focused terminal's repo (else its folder)
 // and preview it rendered, equations included: bin/qmd-view runs Quarto's live preview in the
-// background and opens it in Herdr's Browser tab, which reloads on every save; closing the
-// preview's tab stops it. (Annotate, Ctrl+Shift+M, shows Markdown as text for reviewing.)
+// background and opens it in Herdr's Browser tab, which reloads on every save, light or dark
+// like Herdr; it stops a minute after the browser moved on to another page. (Annotate,
+// Ctrl+Shift+M, shows Markdown as text for reviewing.)
 // Ctrl+Shift+Q (keys.json: "mod.open:qmd-picker").
 // Most recently changed files come first until you type; then a fuzzy match on the path,
 // file names first. Type to filter · ↑/↓ (ctrl+n/p) to move · Enter to open · Esc to close.
