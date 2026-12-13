@@ -40,18 +40,19 @@
     "{\"source\":\"npm:@llblab/pi-claude-usage\",\"scope\":\"user\"}": "0.2.5"
   },
   "compaction": {
+    "keepRecentTokens": 40000,
     "modelOverrides": {
       "anthropic/claude-opus-5-5": {
-        "reserveTokens": 500000
+        "reserveTokens": 600000
       },
       "anthropic/claude-fable-5": {
-        "reserveTokens": 500000
+        "reserveTokens": 600000
       },
       "anthropic/claude-fable-5-1": {
-        "reserveTokens": 500000
+        "reserveTokens": 600000
       },
       "anthropic/claude-fable-5-2": {
-        "reserveTokens": 500000
+        "reserveTokens": 600000
       }
     }
   }
