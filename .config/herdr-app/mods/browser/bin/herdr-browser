@@ -203,8 +203,23 @@ def qb_windows(clients) -> dict[int, dict]:
 
 
 def qb_pid() -> int | None:
-    out = run("pgrep", "-xo", "qutebrowser").strip()
-    return int(out) if out.isdigit() else None
+    """Raja's qutebrowser, the oldest if several. Not one started with its own --basedir:
+    those are qbctl's agent browsers (qbctl --profile NAME), which this helper leaves alone.
+    After a :restart the arguments come back as --json-args {..., "basedir": ...}."""
+    for pid in run("pgrep", "-x", "qutebrowser").split():  # pgrep lists in pid order
+        try:
+            args = Path(f"/proc/{pid}/cmdline").read_bytes().decode(errors="replace").split("\0")
+        except OSError:
+            continue
+        own_base = any(a in ("-B", "--basedir") or a.startswith("--basedir=") for a in args)
+        if "--json-args" in args[:-1]:
+            try:
+                own_base = bool(json.loads(args[args.index("--json-args") + 1]).get("basedir"))
+            except ValueError:
+                pass
+        if not own_base and pid.isdigit():
+            return int(pid)
+    return None
 
 
 # ---------- measuring the tab ----------
@@ -674,7 +689,7 @@ def open_in_space(url: str | None, space: str, name: str) -> None:
 
 
 def qb_running() -> bool:
-    return subprocess.run(["pgrep", "-x", "qutebrowser"], capture_output=True).returncode == 0
+    return qb_pid() is not None
 
 
 def qb_send(*commands: str) -> bool:

@@ -1,68 +1,179 @@
 #!/usr/bin/env python3
-"""qbctl: drive the running qutebrowser from the command line (for agents and scripts).
+"""qbctl: drive qutebrowser from the command line (for agents and scripts).
 
 Talks to qutebrowser's IPC socket directly; page contents come back through the
-qbctl-dump userscript. Works whether or not the Herdr Browser tab is shown (a
-hidden qutebrowser keeps running). Starts qutebrowser if it isn't running.
+qbctl-dump userscript. Works while the window is hidden. Starts qutebrowser if
+it isn't running.
+
+Which browser:
+  (default)          Raja's own qutebrowser: his logins, the Herdr Browser tab.
+  --profile NAME     a separate qutebrowser for agents (or env QBCTL_PROFILE=NAME):
+                     its own cookies and logins (none at first), data in
+                     ~/.local/share/qbctl/NAME, its window on the hidden workspace
+                     special:qbctl. It never touches Raja's windows or tabs.
 
   qbctl open URL [-t]          open URL (in a new tab with -t), wait for it to load
   qbctl read [--html] [--max N]
                                the current page as JSON: url, title, text (or html path)
   qbctl links [--max N]        visible links: text and href
-  qbctl js 'EXPR'              evaluate a JavaScript expression in the page, print it as JSON
-                               (a Promise is awaited; use --body for statements with return)
-  qbctl click 'CSS'            click the first element matching the selector
+  qbctl js 'EXPR' [--body]     run JavaScript in the page; prints {ok, value} or {ok: false, error}.
+                               An expression, or with --body statements that end in return.
+                               await works; syntax errors and exceptions come back with their message.
+  qbctl click 'CSS' [--nth N]  click the element matching the selector (the first, or the Nth)
+  qbctl click --text 'TEXT' [--role ROLE] [--exact] [--nth N] ['CSS']
+                               click the visible element showing TEXT: exact matches before partial
+                               ones, the innermost element; ROLE or CSS narrows the search
+  qbctl select 'CSS' 'OPTION' [--value]
+                               choose OPTION (by its text, or its value) in a <select> or a custom
+                               dropdown: opens it and picks in one call (menus close between calls)
   qbctl fill 'CSS' 'TEXT'      set a field's value (fires input/change)
+  qbctl download --dir DIR [--name NAME] (--click CSS | --text TEXT [--role R] | --url URL)
+                               do the action, wait until the download has finished, and move the file
+                               to DIR under a name that never overwrites; prints its path
   qbctl key 'KEYS'             press keys in the page, qutebrowser syntax: 'hello', '<Return>'
   qbctl wait [--timeout S]     wait until the page has finished loading
   qbctl shot [FILE]            screenshot of the visible part of the page (PNG)
-  qbctl tabs                   the open tabs, with the current one marked
+  qbctl tabs [--all]           the open tabs, with the current one marked
   qbctl tab N                  switch to tab N (1-based)
   qbctl cmd ':command' ...     run any qutebrowser command(s)
+  qbctl show                   show or hide an agent profile's window (to watch it, or to log in)
+  qbctl quit                   close an agent profile's browser (frees its memory)
 
-Everything that changes a page (click, fill, key, open) does so in your real,
-logged-in browser: treat it like your own hands on the keyboard.
+URL guard: --expect-url PREFIX (or env QBCTL_EXPECT_URL) makes every command that reads or
+acts on a page refuse, with exit code 3, unless the current tab's URL starts with PREFIX.
+For js, links, click, select, fill and download the check runs in the same step as the action.
+
+Output is JSON. Exit codes: 0 done, 1 failed (the JSON says why), 3 refused by the URL guard.
+
+Everything that changes a page does so in a real browser; in the default one that is Raja's
+own, logged-in browser. Treat it like your own hands on the keyboard.
 """
 
 from __future__ import annotations
 
 import argparse
+import fcntl
 import glob
-import html
 import json
 import os
 import re
+import shutil
 import socket
 import subprocess
 import sys
 import tempfile
 import time
+import urllib.parse
 import uuid
 from pathlib import Path
 
-OUT = Path(os.environ.get("XDG_CACHE_HOME", Path.home() / ".cache")) / "qbctl"
-RUNTIME = Path(os.environ.get("XDG_RUNTIME_DIR", f"/run/user/{os.getuid()}")) / "qutebrowser"
-SESSIONS = Path(os.environ.get("XDG_DATA_HOME", Path.home() / ".local/share")) / "qutebrowser/sessions"
+HOME = Path.home()
+OUT = Path(os.environ.get("XDG_CACHE_HOME", HOME / ".cache")) / "qbctl"
+DUMP = Path(__file__).resolve().parent.parent / "userscripts" / "qbctl-dump"
+PROFILES = Path(os.environ.get("XDG_DATA_HOME", HOME / ".local/share")) / "qbctl"
+AGENT_WORKSPACE = "qbctl"  # special:qbctl, see ~/.config/hypr/qbctl.lua
+
+AGENT_CONFIG = '''\
+# qbctl agent profile "{name}": a qutebrowser of its own for agents (qbctl --profile {name}).
+# Its own cookies and logins; its window lives on the hidden workspace special:qbctl
+# (~/.config/hypr/qbctl.lua; `qbctl --profile {name} show` toggles it).
+# Written by qbctl on first use; edit freely, but leave downloads.location.* unset:
+# qbctl download sets them for one download, then restores the built-in defaults.
+config.load_autoconfig(False)
+c.url.start_pages = ["about:blank"]
+c.url.default_page = "about:blank"
+c.changelog_after_upgrade = "never"
+c.auto_save.session = False
+c.confirm_quit = ["never"]
+c.content.mute = True
+c.content.notifications.enabled = False
+c.content.geolocation = False
+c.window.title_format = "{{perc}}{{current_title}}{{title_sep}}qbctl:{name}"
+'''
+
+
+class Browser:
+    """Which qutebrowser: Raja's own (name None) or an agent profile."""
+
+    def __init__(self, name: str | None):
+        self.name = name
+        if name is None:
+            self.basedir = None
+            self.runtime = Path(os.environ.get("XDG_RUNTIME_DIR", f"/run/user/{os.getuid()}")) / "qutebrowser"
+            self.sessions = Path(os.environ.get("XDG_DATA_HOME", HOME / ".local/share")) / "qutebrowser/sessions"
+            self.config_dir = HOME / ".config/qutebrowser"
+            self.launch = ["uwsm-app", "--", "qutebrowser"]
+        else:
+            base = PROFILES / name
+            self.basedir = str(base)
+            self.runtime = base / "runtime"
+            self.sessions = base / "data/sessions"
+            self.config_dir = base / "config"
+            self.launch = ["uwsm-app", "--", "qutebrowser", "--basedir", str(base),
+                           "--desktop-file-name", f"qbctl-{name}", "about:blank"]
+
+
+B = Browser(None)
+GUARD: str | None = None
 
 
 # ---------- talking to qutebrowser ----------
 
+def basedir_of(args: list[str]) -> str | None:
+    """The --basedir a qutebrowser was started with (None: the default one).
+    After a :restart its arguments come back as --json-args {...}."""
+    for i, arg in enumerate(args):
+        if arg in ("-B", "--basedir") and i + 1 < len(args):
+            return os.path.abspath(args[i + 1])
+        if arg.startswith("--basedir="):
+            return os.path.abspath(arg.split("=", 1)[1])
+        if arg == "--json-args" and i + 1 < len(args):
+            try:
+                base = json.loads(args[i + 1]).get("basedir")
+            except ValueError:
+                base = None
+            return os.path.abspath(base) if base else None
+    return None
+
+
+def qb_processes() -> dict[int, str | None]:
+    """Running qutebrowsers: pid -> basedir."""
+    found = {}
+    out = subprocess.run(["pgrep", "-x", "qutebrowser"], capture_output=True, text=True).stdout
+    for pid in out.split():
+        try:
+            args = Path(f"/proc/{pid}/cmdline").read_bytes().decode(errors="replace").split("\0")
+        except OSError:
+            continue
+        found[int(pid)] = basedir_of(args)
+    return found
+
+
+def qb_pid() -> int | None:
+    return next((pid for pid, base in qb_processes().items() if base == B.basedir), None)
+
+
 def sockets() -> list[str]:
-    return sorted(glob.glob(str(RUNTIME / "ipc-*")), key=os.path.getmtime, reverse=True)
+    return sorted(glob.glob(str(B.runtime / "ipc-*")), key=os.path.getmtime, reverse=True)
 
 
 def running() -> bool:
-    return subprocess.run(["pgrep", "-x", "qutebrowser"], capture_output=True).returncode == 0
+    return qb_pid() is not None and bool(sockets())
 
 
-def ensure_running(timeout: float = 20) -> None:
-    if running() and sockets():
+def ensure_running(timeout: float = 25) -> None:
+    if running():
         return
-    subprocess.Popen(["uwsm-app", "--", "qutebrowser"], start_new_session=True,
+    if B.name is not None:
+        B.config_dir.mkdir(parents=True, exist_ok=True)
+        config = B.config_dir / "config.py"
+        if not config.exists():
+            config.write_text(AGENT_CONFIG.format(name=B.name))
+    subprocess.Popen(B.launch, start_new_session=True, stdin=subprocess.DEVNULL,
                      stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     end = time.time() + timeout
     while time.time() < end:
-        if running() and sockets():
+        if running():
             time.sleep(1.5)  # let the first window come up
             return
         time.sleep(0.2)
@@ -83,13 +194,14 @@ def send(*commands: str) -> None:
             return
         except OSError:
             continue
-    subprocess.run(["qutebrowser", *commands], capture_output=True, timeout=15)  # fallback
+    base = ["--basedir", B.basedir] if B.basedir else []
+    subprocess.run(["qutebrowser", *base, *commands], capture_output=True, timeout=15)  # fallback
 
 
 def dump(timeout: float = 10) -> tuple[dict, Path]:
     """Ask the qbctl-dump userscript for the current page; return its metadata and file stem."""
     rid = uuid.uuid4().hex[:12]
-    send(f":spawn --userscript qbctl-dump {rid}")
+    send(f":spawn --userscript {DUMP if DUMP.exists() else 'qbctl-dump'} {rid}")
     meta = OUT / f"{rid}.json"
     end = time.time() + timeout
     while time.time() < end:
@@ -104,40 +216,102 @@ def cleanup(stem: Path) -> None:
         stem.with_suffix(f".{ext}").unlink(missing_ok=True)
 
 
-def js(expr: str, body: bool = False, timeout: float = 10):
-    """Evaluate JavaScript in the page; the result travels back through the page's DOM."""
+def page_url() -> str:
+    meta, stem = dump()
+    cleanup(stem)
+    return meta["url"]
+
+
+def find_node() -> str | None:
+    return shutil.which("node") or next(iter(glob.glob(str(HOME / ".local/share/mise/installs/node/*/bin/node"))), None)
+
+
+def syntax_error(code: str, offset: int) -> str | None:
+    """A SyntaxError in CODE as the body of an async function (checked with node, if installed).
+    OFFSET: lines qbctl added before the caller's first line."""
+    node = find_node()
+    if not node:
+        return None
+    with tempfile.NamedTemporaryFile("w", suffix=".js", dir=OUT, delete=False) as f:
+        f.write("(async function () {\n" + code + "\n});\n")
+    try:
+        r = subprocess.run([node, "--check", f.name], capture_output=True, text=True, timeout=10)
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    finally:
+        os.unlink(f.name)
+    if r.returncode == 0:
+        return None
+    lines = r.stderr.splitlines()
+    msg = next((ln.strip() for ln in lines if "SyntaxError" in ln), "SyntaxError")
+    m = re.search(r":(\d+)\s*$", lines[0]) if lines else None
+    line = int(m.group(1)) - 1 - offset if m else 0
+    return msg + (f" (line {line} of the code)" if line >= 1 else "")
+
+
+JS_WRAPPER = """(() => {
+  const rid = __RID__;
+  for (const old of document.querySelectorAll('template[data-qbctl][data-state="done"]'))
+    if (Date.now() - Number(old.getAttribute('data-t')) > 60000) old.remove();
+  const box = document.createElement('template');
+  box.setAttribute('data-qbctl', rid);
+  box.setAttribute('data-t', String(Date.now()));
+  box.setAttribute('data-state', 'running');
+  document.documentElement.appendChild(box);
+  const put = (r) => {
+    let s;
+    try { s = JSON.stringify(r); } catch (e) { s = JSON.stringify({ ok: false, error: 'result not serialisable: ' + e }); }
+    box.setAttribute('data-result', encodeURIComponent(s === undefined ? '{"ok":true,"value":null}' : s));
+    box.setAttribute('data-state', 'done');
+  };
+  const guard = __GUARD__;
+  if (guard !== null && !location.href.startsWith(guard)) return put({ ok: false, guard: true, url: location.href });
+  const describe = (e) => {
+    if (e instanceof Error) return e.name + ': ' + e.message;
+    if (typeof e === 'string') return e;
+    try { return JSON.stringify(e); } catch (_) { return String(e); }
+  };
+  (async function () {
+__CODE__
+  })().then((v) => put({ ok: true, value: v === undefined ? null : v }), (e) => put({ ok: false, error: describe(e) }));
+})();"""
+
+
+def js(expr: str, body: bool = False, timeout: float = 10, guard: str | None = None, check: bool = False) -> dict:
+    """Run JavaScript in the page (as the body of an async function, so await works).
+    The result travels back through an attribute on a <template> in the page's DOM."""
+    code = expr if body else f"return (\n{expr}\n);"
+    checked = False
+    if check:
+        err = syntax_error(code, 0 if body else 1)
+        if err:
+            return {"ok": False, "error": err}
+        checked = find_node() is not None
     rid = uuid.uuid4().hex[:12]
-    code = expr if body else f"return ({expr});"
-    script = f"""(() => {{
-  const put = (r) => {{
-    let el = document.getElementById('__qbctl');
-    if (!el) {{ el = document.createElement('template'); el.id = '__qbctl'; document.documentElement.appendChild(el); }}
-    el.setAttribute('data-id', {json.dumps(rid)});
-    let s; try {{ s = JSON.stringify(r); }} catch (e) {{ s = JSON.stringify({{ ok: false, error: 'not serialisable: ' + e }}); }}
-    el.setAttribute('data-result', s === undefined ? '{{"ok":true}}' : s);
-  }};
-  try {{
-    const v = (function () {{ {code} }})();
-    Promise.resolve(v).then((x) => put({{ ok: true, value: x === undefined ? null : x }}),
-                               (e) => put({{ ok: false, error: String(e) }}));
-  }} catch (e) {{ put({{ ok: false, error: String(e) }}); }}
-}})();"""
+    parts = {"RID": json.dumps(rid), "GUARD": json.dumps(guard), "CODE": code}
+    script = re.sub(r"__(RID|GUARD|CODE)__", lambda m: parts[m.group(1)], JS_WRAPPER)  # one pass
+    tag = re.compile(r'<template\b[^>]*\bdata-qbctl="%s"[^>]*>' % rid)
     with tempfile.NamedTemporaryFile("w", suffix=".js", delete=False, dir=OUT) as f:
         f.write(script)
+    started = False
     try:
         send(f":jseval --quiet --file {f.name}")
         end = time.time() + timeout
-        pattern = re.compile(r'<template[^>]*id="__qbctl"[^>]*>', re.S)
         while time.time() < end:
             time.sleep(0.15)
             meta, stem = dump()
             page = stem.with_suffix(".html").read_text(errors="replace") if stem.with_suffix(".html").exists() else ""
             cleanup(stem)
-            m = pattern.search(page)
-            if m and f'data-id="{rid}"' in m.group(0):
-                result = re.search(r'data-result="([^"]*)"', m.group(0))
-                return json.loads(html.unescape(result.group(1))) if result else {"ok": True, "value": None}
-        return {"ok": False, "error": "no result (page navigated away, or JavaScript is blocked here)"}
+            m = tag.search(page)
+            if m:
+                started = True
+                result = re.search(r'\bdata-result="([^"]*)"', m.group(0))
+                if result:
+                    return json.loads(urllib.parse.unquote(result.group(1)))
+        if started:
+            return {"ok": False, "error": f"still running after {timeout:g} s (raise --timeout)"}
+        why = "the page navigated away or blocks JavaScript" + ("" if checked else ", or the code has a syntax error")
+        return {"ok": False, "error": f"the script did not run: {why}"}
     finally:
         os.unlink(f.name)
 
@@ -152,19 +326,179 @@ def wait_loaded(timeout: float = 20) -> bool:
     return False
 
 
+# ---------- output and the URL guard ----------
+
+def done(result: dict, pretty: bool = False) -> None:
+    """Print a result and exit: 3 if the URL guard refused, 1 if it failed, else 0."""
+    if result.get("guard"):
+        result = {"ok": False, "guard": True, "url": result.get("url", ""),
+                  "error": f"refused: the current page is {result.get('url', '')!r}, not under {GUARD!r}"}
+        print(json.dumps(result, ensure_ascii=False))
+        sys.exit(3)
+    print(json.dumps(result, ensure_ascii=False, indent=1 if pretty else None))
+    sys.exit(0 if result.get("ok", True) else 1)
+
+
+def guard_url(url: str) -> None:
+    if GUARD and not url.startswith(GUARD):
+        done({"guard": True, "url": url})
+
+
+def guard_now() -> None:
+    """For commands that are not page scripts: check the URL just before acting."""
+    if GUARD:
+        guard_url(page_url())
+
+
+# ---------- finding things in the page ----------
+
+# Shared by click --text, select and download: what is visible, its label, text search.
+FINDER = r"""
+const norm = (s) => (s || '').replace(/\s+/g, ' ').trim();
+const shown = (el) => el.getClientRects().length > 0 && getComputedStyle(el).visibility !== 'hidden';
+const label = (el) => norm(el.innerText || el.value || el.getAttribute('aria-label') || el.title || '');
+const CLICKABLE = 'a,button,input[type=submit],input[type=button],input[type=reset],summary,label,option,'
+  + '[role=button],[role=link],[role=menuitem],[role=menuitemradio],[role=menuitemcheckbox],[role=option],'
+  + '[role=tab],[role=checkbox],[role=radio],[role=switch],[role=treeitem],[role=combobox],[onclick],[tabindex]';
+const IMPLICIT = { button: 'button,input[type=submit],input[type=button],input[type=reset]', link: 'a[href]',
+  option: 'option', checkbox: 'input[type=checkbox]', radio: 'input[type=radio]', combobox: 'select' };
+const innermost = (els) => els.filter((el) => !els.some((o) => o !== el && el.contains(o)));
+function byText(text, within, role, exact) {
+  const want = norm(text).toLowerCase();
+  const sel = within || (role ? '[role="' + role + '"]' + (IMPLICIT[role] ? ',' + IMPLICIT[role] : '') : CLICKABLE);
+  const pool = [...document.querySelectorAll(sel)].filter(shown).map((el) => [el, label(el).toLowerCase()]);
+  let hits = pool.filter(([, t]) => t === want).map(([el]) => el);
+  if (!hits.length && !exact) hits = pool.filter(([, t]) => t.includes(want)).map(([el]) => el);
+  if (!hits.length && !within && !role) {
+    // Not a usual clickable (say a div with a click handler): the element holding the text.
+    const walk = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+    const found = [];
+    for (let n = walk.nextNode(); n; n = walk.nextNode())
+      if (n.parentElement && norm(n.nodeValue).toLowerCase().includes(want) && shown(n.parentElement)) found.push(n.parentElement);
+    const whole = found.filter((el) => label(el).toLowerCase() === want);
+    hits = whole.length ? whole : (exact ? [] : found);
+  }
+  return innermost(hits);
+}
+function target(css, text, role, exact, nth) {
+  const hits = text !== null ? byText(text, css, role, exact) : [...document.querySelectorAll(css)];
+  if (!hits.length) throw new Error(text !== null ? 'nothing visible shows the text ' + JSON.stringify(text) : 'no element matches ' + css);
+  if (nth > hits.length) throw new Error('only ' + hits.length + ' element(s) match, not ' + nth);
+  return [hits[nth - 1], hits.length];
+}
+"""
+
+CLICK_JS = FINDER + r"""
+const [el, matches] = target(__CSS__, __TEXT__, __ROLE__, __EXACT__, __NTH__);
+el.scrollIntoView({ block: 'center' });
+setTimeout(() => el.click(), 0);  // after the result is stored, in case the click navigates
+return { ok: true, tag: el.tagName.toLowerCase(), text: label(el).slice(0, 120), matches };
+"""
+
+SELECT_JS = FINDER + r"""
+const css = __CSS__, want = norm(__OPTION__).toLowerCase(), byValue = __BYVALUE__, option = __OPTION__;
+const trig = document.querySelector(css);
+if (!trig) throw new Error('no element matches ' + css);
+const pick = (els, text, value) => byValue ? els.find((e) => value(e) === option)
+  : (els.find((e) => text(e).toLowerCase() === want) || els.find((e) => text(e).toLowerCase().includes(want)));
+if (trig instanceof HTMLSelectElement) {
+  const opts = [...trig.options];
+  const o = pick(opts, (e) => norm(e.text), (e) => e.value);
+  if (!o) throw new Error('no option ' + JSON.stringify(option) + '; options: ' + opts.map((e) => norm(e.text)).join(' | '));
+  trig.focus();
+  Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value').set.call(trig, o.value);
+  trig.dispatchEvent(new Event('input', { bubbles: true }));
+  trig.dispatchEvent(new Event('change', { bubbles: true }));
+  return { ok: true, kind: 'select', chosen: norm(o.text), value: o.value };
+}
+// A custom dropdown: open it, wait for its options, click the one wanted.
+const OPTS = '[role=option],[role=menuitem],[role=menuitemradio],[role=menuitemcheckbox],[role=listbox] li,[role=menu] li';
+const options = () => {
+  const id = trig.getAttribute('aria-controls') || trig.getAttribute('aria-owns');
+  const scope = id && document.getElementById(id);
+  const own = scope ? [...scope.querySelectorAll(OPTS)].filter(shown) : [];
+  return own.length ? own : [...document.querySelectorAll(OPTS)].filter(shown);
+};
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const find = () => pick(options(), label, (e) => e.getAttribute('data-value') ?? e.getAttribute('value') ?? '');
+const waitFor = async (ms) => {
+  for (const end = Date.now() + ms; Date.now() < end; await sleep(100)) { const o = find(); if (o) return o; }
+  return null;
+};
+trig.scrollIntoView({ block: 'center' });
+let o = trig.getAttribute('aria-expanded') === 'true' ? find() : null;
+if (!o) { trig.click(); o = await waitFor(2000); }
+if (!o) {  // some widgets open on mousedown, not click
+  const r = trig.getBoundingClientRect();
+  const at = { bubbles: true, cancelable: true, view: window, button: 0, clientX: r.x + r.width / 2, clientY: r.y + r.height / 2 };
+  for (const [C, type] of [[PointerEvent, 'pointerdown'], [MouseEvent, 'mousedown'], [PointerEvent, 'pointerup'], [MouseEvent, 'mouseup']])
+    trig.dispatchEvent(new C(type, at));
+  o = await waitFor(2000);
+}
+if (!o) {
+  const seen = options().map(label).filter(Boolean);
+  throw new Error('option ' + JSON.stringify(option) + ' not found; '
+    + (seen.length ? 'visible options: ' + seen.slice(0, 30).join(' | ') : 'no options appeared after clicking'));
+}
+o.scrollIntoView({ block: 'nearest' });
+o.click();
+await sleep(300);
+return { ok: true, kind: 'dropdown', chosen: label(o), shows: label(trig).slice(0, 120) };
+"""
+
+FILL_JS = r"""
+const el = document.querySelector(__CSS__);
+if (!el) throw new Error('no element matches ' + __CSS__);
+el.focus();
+const proto = el instanceof HTMLTextAreaElement ? HTMLTextAreaElement.prototype
+            : el instanceof HTMLSelectElement ? HTMLSelectElement.prototype : HTMLInputElement.prototype;
+const setter = Object.getOwnPropertyDescriptor(proto, 'value')?.set;
+if (setter) setter.call(el, __VALUE__); else el.value = __VALUE__;
+el.dispatchEvent(new Event('input', { bubbles: true }));
+el.dispatchEvent(new Event('change', { bubbles: true }));
+return { ok: true, tag: el.tagName.toLowerCase(), name: el.name || el.id || '', value: el.value };
+"""
+
+
+def fill_in(template: str, **values) -> str:
+    """Put VALUES (as JSON) in for __KEY__ placeholders, in one pass (a value is never rescanned)."""
+    return re.sub(r"__([A-Z]+)__", lambda m: json.dumps(values[m.group(1).lower()])
+                  if m.group(1).lower() in values else m.group(0), template)
+
+
+def page_action(template: str, timeout: float = 10, **values) -> dict:
+    """Run one of the scripts above; a thrown error or a refused guard comes back as the result."""
+    r = js(fill_in(template, **values), body=True, timeout=timeout, guard=GUARD)
+    if r.get("ok") and isinstance(r.get("value"), dict):
+        return r["value"]
+    return r
+
+
+def click_values(a) -> dict:
+    css = a.selector if a.selector else None
+    if a.text is None and not css:
+        sys.exit("qbctl click: give a CSS selector, or --text TEXT")
+    return {"css": css, "text": a.text, "role": a.role, "exact": a.exact, "nth": a.nth}
+
+
 # ---------- commands ----------
 
 def cmd_open(a):
+    if not a.tab:
+        guard_now()  # loading over the page: only over the expected one
     send(f":open {'-t ' if a.tab else ''}{a.url}")
     time.sleep(0.5)
     loaded = wait_loaded(a.timeout)
     meta, stem = dump()
     cleanup(stem)
-    print(json.dumps({"loaded": loaded, "url": meta["url"], "title": meta["title"]}))
+    done({"ok": loaded, "loaded": loaded, "url": meta["url"], "title": meta["title"]})
 
 
 def cmd_read(a):
     meta, stem = dump()
+    if GUARD and not meta["url"].startswith(GUARD):
+        cleanup(stem)
+        guard_url(meta["url"])
     if a.html:
         keep = OUT / "page.html"
         stem.with_suffix(".html").replace(keep)
@@ -181,28 +515,20 @@ def cmd_links(a):
     r = js(f"""[...document.querySelectorAll('a[href]')]
       .filter(a => a.offsetParent !== null)
       .slice(0, {a.max})
-      .map(a => ({{ text: (a.innerText || a.title || '').trim().slice(0, 120), href: a.href }}))""")
-    print(json.dumps(r, ensure_ascii=False, indent=1))
+      .map(a => ({{ text: (a.innerText || a.title || '').trim().slice(0, 120), href: a.href }}))""", guard=GUARD)
+    done(r, pretty=True)
 
 
 def cmd_js(a):
-    print(json.dumps(js(a.expr, body=a.body, timeout=a.timeout), ensure_ascii=False, indent=1))
-
-
-def page_url() -> str:
-    meta, stem = dump()
-    cleanup(stem)
-    return meta["url"]
+    done(js(a.expr, body=a.body, timeout=a.timeout, guard=GUARD, check=True), pretty=True)
 
 
 def cmd_click(a):
-    sel = json.dumps(a.selector)
+    values = click_values(a)
     before = page_url()
-    r = js(f"""(() => {{ const el = document.querySelector({sel});
-      if (!el) throw new Error('no element matches ' + {sel});
-      el.scrollIntoView({{ block: 'center' }});
-      setTimeout(() => el.click(), 0);  // after the result is stored, in case the click navigates
-      return {{ tag: el.tagName.toLowerCase(), text: (el.innerText || el.value || '').trim().slice(0, 120) }}; }})()""")
+    r = page_action(CLICK_JS, **values)
+    if not r.get("ok"):
+        done(r)
     # A click that navigates: wait for the new page to load, then report where we are.
     end = time.time() + 2
     url = before
@@ -212,46 +538,135 @@ def cmd_click(a):
     if url != before:
         wait_loaded()
     r["url"] = page_url()
-    print(json.dumps(r, ensure_ascii=False))
+    done(r)
+
+
+def cmd_select(a):
+    done(page_action(SELECT_JS, timeout=15, css=a.selector, option=a.option, byvalue=a.value))
 
 
 def cmd_fill(a):
-    sel, val = json.dumps(a.selector), json.dumps(a.text)
-    r = js(f"""(() => {{ const el = document.querySelector({sel});
-      if (!el) throw new Error('no element matches ' + {sel});
-      el.focus();
-      const proto = el instanceof HTMLTextAreaElement ? HTMLTextAreaElement.prototype
-                  : el instanceof HTMLSelectElement ? HTMLSelectElement.prototype : HTMLInputElement.prototype;
-      const setter = Object.getOwnPropertyDescriptor(proto, 'value')?.set;
-      if (setter) setter.call(el, {val}); else el.value = {val};
-      el.dispatchEvent(new Event('input', {{ bubbles: true }}));
-      el.dispatchEvent(new Event('change', {{ bubbles: true }}));
-      return {{ tag: el.tagName.toLowerCase(), name: el.name || el.id || '', value: el.value }}; }})()""")
-    print(json.dumps(r, ensure_ascii=False))
+    done(page_action(FILL_JS, css=a.selector, value=a.text))
+
+
+PARTIAL = (".part", ".crdownload", ".download", ".partial", ".tmp")
+
+
+def open_files() -> set[str]:
+    """Files the browser (and its child processes) have open: a download still being written."""
+    pid = qb_pid()
+    pids, files = [pid] if pid else [], set()
+    while pids:
+        p = pids.pop()
+        try:
+            for fd in os.listdir(f"/proc/{p}/fd"):
+                try:
+                    files.add(os.readlink(f"/proc/{p}/fd/{fd}"))
+                except OSError:
+                    pass
+            for task in os.listdir(f"/proc/{p}/task"):
+                pids += [int(c) for c in Path(f"/proc/{p}/task/{task}/children").read_text().split()]
+        except OSError:
+            pass
+    return files
+
+
+def wait_download(stage: Path, timeout: float) -> list[Path] | None:
+    """The finished file(s) in STAGE: none partial, none still open, sizes steady for half a second."""
+    end = time.time() + timeout
+    last, steady_since = None, 0.0
+    while time.time() < end:
+        files = sorted(p for p in stage.iterdir() if p.is_file())
+        finished = [p for p in files if not p.name.endswith(PARTIAL)]
+        if finished and len(finished) == len(files) and not {str(p) for p in files} & open_files():
+            sizes = [(p.name, p.stat().st_size) for p in finished]
+            if sizes != last:
+                last, steady_since = sizes, time.time()
+            elif time.time() - steady_since >= 0.5:
+                return finished
+        else:
+            last = None
+        time.sleep(0.2)
+    return None
+
+
+def claim(path: Path) -> Path:
+    """PATH, or 'name (2).ext', 'name (3).ext', ...: the first that doesn't exist, created empty."""
+    stem, suffix = path.stem, path.suffix
+    for i in range(1, 100000):
+        p = path if i == 1 else path.with_name(f"{stem} ({i}){suffix}")
+        try:
+            os.close(os.open(p, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o644))
+            return p
+        except FileExistsError:
+            continue
+    raise RuntimeError(f"no free name for {path}")
+
+
+def cmd_download(a):
+    if not (a.click or a.text or a.url):
+        sys.exit("qbctl download: give --click CSS, --text TEXT or --url URL")
+    dest = Path(a.dir).expanduser().resolve()
+    dest.mkdir(parents=True, exist_ok=True)
+    ensure_running()
+    with open(OUT / f"download-{B.name or 'default'}.lock", "w") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)  # one download at a time per browser: the settings are global
+        stage = Path(tempfile.mkdtemp(prefix="dl-", dir=OUT))  # empty, so never an overwrite question
+        send(f":set --temp downloads.location.directory {stage}/", ":set --temp downloads.location.prompt false")
+        try:
+            if a.url:
+                guard_now()
+                send(f":download {a.url}")
+            else:
+                values = {"css": a.click, "text": a.text, "role": a.role, "exact": False, "nth": 1}
+                r = page_action(CLICK_JS, **values)
+                if not r.get("ok"):
+                    stage.rmdir()
+                    done(r)
+            files = wait_download(stage, a.timeout)
+        finally:
+            # Back to the built-in defaults (the configs leave downloads.location.* unset).
+            send(":config-unset --temp downloads.location.directory", ":config-unset --temp downloads.location.prompt")
+    if not files:
+        done({"ok": False, "error": f"no finished download within {a.timeout:g} s", "staging_dir": str(stage)})
+    moved = []
+    for i, f in enumerate(files):
+        name = Path(a.name).name if a.name and i == 0 else f.name
+        target = claim(dest / name)
+        shutil.move(f, target)
+        moved.append(target)
+    shutil.rmtree(stage, ignore_errors=True)
+    result = {"ok": True, "file": str(moved[0]), "bytes": moved[0].stat().st_size, "suggested_name": files[0].name}
+    if len(moved) > 1:
+        result["files"] = [str(p) for p in moved]
+    done(result)
 
 
 def cmd_key(a):
+    guard_now()
     send(f":fake-key {a.keys}")
-    print(json.dumps({"ok": True}))
+    done({"ok": True})
 
 
 def cmd_wait(a):
-    print(json.dumps({"loaded": wait_loaded(a.timeout)}))
+    loaded = wait_loaded(a.timeout)
+    done({"ok": loaded, "loaded": loaded})
 
 
 def cmd_shot(a):
+    guard_now()
     path = Path(a.file or OUT / f"shot-{int(time.time())}.png").expanduser().resolve()
     path.unlink(missing_ok=True)
     send(f":screenshot --force {path}")
     end = time.time() + 10
     while time.time() < end and not path.exists():
         time.sleep(0.1)
-    print(json.dumps({"ok": path.exists(), "file": str(path)}))
+    done({"ok": path.exists(), "file": str(path)})
 
 
 def cmd_tabs(a):
-    name = "qbctl-tabs"
-    f = SESSIONS / f"{name}.yml"
+    name = f"qbctl-tabs-{uuid.uuid4().hex[:8]}"  # unique: callers polling at once (qmd-view) don't collide
+    f = B.sessions / f"{name}.yml"
     f.unlink(missing_ok=True)
     send(f":session-save --quiet --force {'' if a.all else '--only-active-window '}{name}")
     end = time.time() + 5
@@ -280,34 +695,86 @@ def cmd_tab(a):
     # --no-last: focusing the tab that is already current must not jump to the
     # previously used tab (qutebrowser's default for an interactive toggle).
     send(f":tab-focus --no-last {a.n}")
-    print(json.dumps({"ok": True}))
+    done({"ok": True})
 
 
 def cmd_cmd(a):
+    guard_now()
     send(*[c if c.startswith(":") else f":{c}" for c in a.commands])
-    print(json.dumps({"ok": True}))
+    done({"ok": True})
+
+
+def cmd_show(a):
+    if B.name is None:
+        sys.exit("qbctl show: only for an agent profile (--profile NAME); Raja's browser is the Herdr Browser tab")
+    ensure_running()
+    r = subprocess.run(["hyprctl", "dispatch", f'hl.dsp.workspace.toggle_special("{AGENT_WORKSPACE}")'],
+                       capture_output=True, text=True)
+    done({"ok": r.returncode == 0, "output": (r.stdout + r.stderr).strip()})
+
+
+def cmd_quit(a):
+    if B.name is None:
+        sys.exit("qbctl quit: only for an agent profile (--profile NAME); it never closes Raja's browser")
+    if not running():
+        done({"ok": True, "was_running": False})
+    send(":quit")
+    end = time.time() + 10
+    while time.time() < end and qb_pid():
+        time.sleep(0.2)
+    done({"ok": qb_pid() is None, "was_running": True})
 
 
 def main():
+    global B, GUARD
     OUT.mkdir(parents=True, exist_ok=True)
-    p = argparse.ArgumentParser(prog="qbctl", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    # --profile and --expect-url work before or after the command.
+    common = argparse.ArgumentParser(add_help=False)
+    common.add_argument("--profile", default=argparse.SUPPRESS, metavar="NAME",
+                        help="a separate agent browser (env QBCTL_PROFILE); default: Raja's own")
+    common.add_argument("--expect-url", default=argparse.SUPPRESS, metavar="PREFIX",
+                        help="refuse unless the current page's URL starts with PREFIX (env QBCTL_EXPECT_URL)")
+    p = argparse.ArgumentParser(prog="qbctl", description=__doc__, parents=[common],
+                                formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = p.add_subparsers(dest="cmd", required=True)
-    s = sub.add_parser("open"); s.add_argument("url"); s.add_argument("-t", "--tab", action="store_true")
-    s.add_argument("--timeout", type=float, default=20); s.set_defaults(fn=cmd_open)
-    s = sub.add_parser("read"); s.add_argument("--html", action="store_true"); s.add_argument("--max", type=int, default=20000)
-    s.set_defaults(fn=cmd_read)
-    s = sub.add_parser("links"); s.add_argument("--max", type=int, default=100); s.set_defaults(fn=cmd_links)
-    s = sub.add_parser("js"); s.add_argument("expr"); s.add_argument("--body", action="store_true")
-    s.add_argument("--timeout", type=float, default=10); s.set_defaults(fn=cmd_js)
-    s = sub.add_parser("click"); s.add_argument("selector"); s.set_defaults(fn=cmd_click)
-    s = sub.add_parser("fill"); s.add_argument("selector"); s.add_argument("text"); s.set_defaults(fn=cmd_fill)
-    s = sub.add_parser("key"); s.add_argument("keys"); s.set_defaults(fn=cmd_key)
-    s = sub.add_parser("wait"); s.add_argument("--timeout", type=float, default=20); s.set_defaults(fn=cmd_wait)
-    s = sub.add_parser("shot"); s.add_argument("file", nargs="?"); s.set_defaults(fn=cmd_shot)
-    s = sub.add_parser("tabs"); s.add_argument("--all", action="store_true", help="every window, not just the active one"); s.set_defaults(fn=cmd_tabs)
-    s = sub.add_parser("tab"); s.add_argument("n", type=int); s.set_defaults(fn=cmd_tab)
-    s = sub.add_parser("cmd"); s.add_argument("commands", nargs="+"); s.set_defaults(fn=cmd_cmd)
+
+    def command(name, fn):
+        s = sub.add_parser(name, parents=[common])
+        s.set_defaults(fn=fn)
+        return s
+
+    s = command("open", cmd_open); s.add_argument("url"); s.add_argument("-t", "--tab", action="store_true")
+    s.add_argument("--timeout", type=float, default=20)
+    s = command("read", cmd_read); s.add_argument("--html", action="store_true"); s.add_argument("--max", type=int, default=20000)
+    s = command("links", cmd_links); s.add_argument("--max", type=int, default=100)
+    s = command("js", cmd_js); s.add_argument("expr"); s.add_argument("--body", action="store_true")
+    s.add_argument("--timeout", type=float, default=10)
+    s = command("click", cmd_click); s.add_argument("selector", nargs="?")
+    s.add_argument("--text"); s.add_argument("--role"); s.add_argument("--exact", action="store_true")
+    s.add_argument("--nth", type=int, default=1)
+    s = command("select", cmd_select); s.add_argument("selector"); s.add_argument("option")
+    s.add_argument("--value", action="store_true", help="OPTION is the option's value, not its text")
+    s = command("fill", cmd_fill); s.add_argument("selector"); s.add_argument("text")
+    s = command("download", cmd_download); s.add_argument("--dir", required=True); s.add_argument("--name")
+    s.add_argument("--click", metavar="CSS"); s.add_argument("--text"); s.add_argument("--role")
+    s.add_argument("--url"); s.add_argument("--timeout", type=float, default=120)
+    s = command("key", cmd_key); s.add_argument("keys")
+    s = command("wait", cmd_wait); s.add_argument("--timeout", type=float, default=20)
+    s = command("shot", cmd_shot); s.add_argument("file", nargs="?")
+    s = command("tabs", cmd_tabs); s.add_argument("--all", action="store_true", help="every window, not just the active one")
+    s = command("tab", cmd_tab); s.add_argument("n", type=int)
+    s = command("cmd", cmd_cmd); s.add_argument("commands", nargs="+")
+    command("show", cmd_show)
+    command("quit", cmd_quit)
     a = p.parse_args()
+
+    profile = getattr(a, "profile", None) or os.environ.get("QBCTL_PROFILE") or None
+    if profile in ("default", "main", "raja"):
+        profile = None
+    if profile is not None and not re.fullmatch(r"[a-z0-9][a-z0-9_-]{0,31}", profile):
+        sys.exit("qbctl: a profile name is lowercase letters, digits, - and _")
+    B = Browser(profile)
+    GUARD = getattr(a, "expect_url", None) or os.environ.get("QBCTL_EXPECT_URL") or None
     a.fn(a)
 
 

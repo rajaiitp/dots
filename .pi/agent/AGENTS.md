@@ -64,3 +64,30 @@ In every session where you talk with Raja directly:
 - Don't pause for these explanations. The rules about asking before risky,
   destructive or irreversible actions still apply.
 - Fleet workers that report through `hc send` skip this and stay terse.
+
+## Browser automation
+
+- Drive a browser with `qbctl` (see `qbctl --help`). Use the agent browser,
+  `qbctl --profile agent`. It's a separate qutebrowser with its own logins,
+  hidden on the workspace special:qbctl, and it never touches Raja's windows.
+  Use Raja's own browser (no `--profile`) only for a site that needs his
+  login, and only when he agrees.
+- The Browser Agent MCP tools work only in a Chrome or Firefox tab Raja hands
+  over. They suit forms and guarded submits, but can't run JavaScript or see
+  downloads.
+- Before any bulk download, read the site's terms of use. If they restrict
+  downloading or storing data, ask Raja. Use the site's own controls; call its
+  data endpoints directly only if Raja approves.
+- Pass `--expect-url PREFIX` (or set `QBCTL_EXPECT_URL`) for a whole run, so
+  qbctl refuses (exit code 3) instead of acting on some other page.
+- Fetch files with `qbctl download --dir DIR`. It waits until each file is
+  complete and never overwrites one. Check each file (open or parse it)
+  before the next.
+- Keep a human pace: one action at a time, a few seconds between requests.
+  Log every step. Run long jobs as a resumable script in a `systemd-run
+  --user` unit.
+- Change browser settings only with `:set --temp`, and restore them. When
+  done, close the agent browser with `qbctl --profile agent quit`: memory is
+  shared.
+- Open a menu and choose from it in one call (`qbctl select`, or a single
+  `qbctl js`). Try `.click()` before synthetic mouse events.
