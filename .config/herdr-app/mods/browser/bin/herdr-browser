@@ -74,9 +74,11 @@ HIDDEN = "special:herdrweb"
 ADBLOCK_CACHE = Path.home() / ".local/share/qutebrowser/adblock-cache.dat"
 ADBLOCK_MAX_AGE = 7 * 24 * 3600  # refresh the ad-block lists weekly
 QB_CLASSES = ("org.qutebrowser.qutebrowser", "qutebrowser")
-# The agents' qutebrowser (qbctl --profile agent): shown over "Agent browser" tabs
-# only; otherwise it waits on its own hidden workspace (~/.config/hypr/qbctl.lua).
-AGENT_CLASSES = ("qbctl-agent",)
+# The agents' qutebrowsers (qbctl --profile agent): one per Herdr space, app id
+# qbctl-agent-<space_key>, each shown over its own space's "Agent browser" tab only;
+# otherwise on their hidden workspace (~/.config/hypr/qbctl.lua). A plain qbctl-agent
+# (the old shared one) shows in a space that has none of its own.
+AGENT_CLASS = re.compile(r"^qbctl-agent(?:-([0-9a-z]{1,8}))?$")
 AGENT_HIDDEN = "special:qbctl"
 # `qbctl show --overlay` touches this: only then may special:qbctl show as an overlay.
 AGENT_OVERLAY_WANTED = Path(os.environ.get("XDG_CACHE_HOME", Path.home() / ".cache")) / "qbctl/overlay-wanted"
@@ -204,6 +206,31 @@ def find_client(clients, classes) -> dict | None:
     return None
 
 
+def qb_url(url: str) -> str:
+    """A URL as a qutebrowser command argument: ';;' would start a second command and
+    {clipboard} and the like would be expanded; percent-encoded, it is the same URL."""
+    url = url.replace("{", "%7B").replace("}", "%7D")
+    while ";;" in url:
+        url = url.replace(";;", ";%3B")
+    return url
+
+
+def space_key(space: str) -> str:
+    """A Herdr space id's short form in agent app ids (keep in sync with qbctl)."""
+    s = re.sub(r"[^a-z0-9]", "", (space or "").lower())
+    return (s[2:] if s.startswith("sp") else s)[:8] or "none"
+
+
+def agent_windows(clients) -> dict[str, dict]:
+    """The agents' qutebrowser windows by space key ("" for the old shared one)."""
+    out = {}
+    for c in clients or []:
+        m = AGENT_CLASS.match(c.get("class") or "")
+        if m and c.get("mapped", True):
+            out.setdefault(m.group(1) or "", c)
+    return out
+
+
 def qb_windows(clients) -> dict[int, dict]:
     """qutebrowser's windows by their number ("[wN]" at the end of the title)."""
     out = {}
@@ -284,7 +311,7 @@ class Glue:
         self.verify_result: tuple[str, tuple, tuple] | None = None  # (calib key, rect, herdr size)
         self.active = False  # a Browser tab exists
         self.adblock_checked_at = 0.0
-        self.agent_placed = False  # the agent browser's window was put over an Agent browser tab
+        self.agent_placed: set[str] = set()  # addresses of agent windows put over an Agent browser tab
 
     # -- geometry --
 
@@ -432,7 +459,7 @@ class Glue:
             url = f.read_text().strip()
             f.unlink(missing_ok=True)
             if url:
-                qb_send(f":herdr-open {wid} {url.replace(';;', '%3B%3B')}")
+                qb_send(f":herdr-open {wid} {qb_url(url)}")
         return waiting
 
     def place(self, qb, ws: str, x: int, y: int, w: int, h: int) -> bool:
@@ -484,7 +511,7 @@ class Glue:
         self.no_overlay()
         clients = hypr_json("clients") or []
         windows = qb_windows(clients)
-        agent = find_client(clients, AGENT_CLASSES)
+        agents = agent_windows(clients)
         pid = qb_pid()
         if pid:
             self.refresh_adblock()
@@ -492,9 +519,10 @@ class Glue:
         if status is None:  # Herdr not running: keep the browser out of the way
             for qb in windows.values():
                 self.hide(qb)
-            if agent and self.agent_placed:
-                self.hide(agent, AGENT_HIDDEN)
-                self.agent_placed = False
+            for qb in agents.values():
+                if qb["address"] in self.agent_placed:
+                    self.hide(qb, AGENT_HIDDEN)
+            self.agent_placed.clear()
             return
         if time.time() - self.tabs_at > 1.0:
             info = herdr_tab_info()
@@ -530,19 +558,24 @@ class Glue:
         for w, qb in windows.items():
             if w != wid:
                 self.hide(qb)
-        # The agents' window: managed while Agent browser tabs exist (or it is still
-        # over one); left alone otherwise, so `qbctl show --overlay` keeps working.
-        if agent and not show_agent and (agent_tabs or self.agent_placed):
-            self.hide(agent, AGENT_HIDDEN)
-            self.agent_placed = False
-            if agent["address"] == self.shown_addr:
+        # The shown Agent tab's space's own agent browser, else the old shared one.
+        agent = (agents.get(space_key(self.tabs.get(tab, ("", ""))[0])) or agents.get("")) if show_agent else None
+        # The other agents' windows: managed while Agent browser tabs exist (or still over
+        # one); left alone otherwise, so `qbctl show --overlay` keeps working.
+        for qb in agents.values():
+            if qb is agent:
+                continue
+            if agent_tabs or qb["address"] in self.agent_placed:
+                self.hide(qb, AGENT_HIDDEN)
+            self.agent_placed.discard(qb["address"])
+            if qb["address"] == self.shown_addr:
                 self.shown_addr = None
         if not tab:
             return
         if show_agent:
             qb = agent
             if not qb:
-                return  # the agent browser isn't running: the mod's hint says so
+                return  # that space's agent browser isn't running: the mod's hint says so
             rep = agent_tabs[tab]
         else:
             if not pid:
@@ -584,7 +617,7 @@ class Glue:
         if self.place(qb, ws, tx, ty, round(w), round(h)):
             self.schedule_verify()
         if show_agent:
-            self.agent_placed = True
+            self.agent_placed.add(qb["address"])
         if self.shown_addr != qb["address"]:
             focus_window(qb["address"])
             self.shown_addr = qb["address"]
@@ -710,12 +743,14 @@ def open_browser(url: str | None, space: str | None = None) -> None:
     tab, end = None, time.time() + 5
     while time.time() < end:
         t = (herdr_status() or {}).get("tab")
-        if t and ((TABS_DIR / f"{t}.json").exists() or (herdr_tab_info() or {}).get(t, ("", ""))[1] == "Browser"):
+        # Raja's Browser tab only: a URL queued to an Agent browser tab would be dropped.
+        if t and ((TABS_DIR / f"{t}.json").exists() and read_json(TABS_DIR / f"{t}.json").get("kind") != "agent"
+                  or (herdr_tab_info() or {}).get(t, ("", ""))[1] == "Browser"):
             tab = t
             break
         time.sleep(0.05)
     if tab is None:  # no Browser tab came up: the most recently used window
-        if not qb_send(":open " + url.replace(";;", "%3B%3B")):
+        if not qb_send(":open " + qb_url(url)):
             subprocess.Popen(["uwsm-app", "--", "qutebrowser", url], start_new_session=True,
                              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         return
@@ -809,8 +844,9 @@ def show_status() -> None:
         "overlays": st.get("overlays"),
         "qutebrowser": [{k: c.get(k) for k in ("address", "title", "at", "size")} | {"workspace": c["workspace"]["name"]}
                         for c in (hypr_json("clients") or []) if c.get("class") in QB_CLASSES],
-        "agent_browser": [{k: c.get(k) for k in ("address", "title", "at", "size")} | {"workspace": c["workspace"]["name"]}
-                          for c in (hypr_json("clients") or []) if c.get("class") in AGENT_CLASSES],
+        "agent_browsers": {key or "(shared)": {k: c.get(k) for k in ("address", "class", "title", "at", "size")}
+                           | {"workspace": c["workspace"]["name"]}
+                           for key, c in agent_windows(hypr_json("clients") or []).items()},
         "measured_now": measure(),
     }, indent=2))
 

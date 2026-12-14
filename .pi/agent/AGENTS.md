@@ -68,18 +68,27 @@ In every session where you talk with Raja directly:
 ## Browser automation
 
 - Drive a browser with `qbctl` (see `qbctl --help`). Use the agent browser,
-  `qbctl --profile agent`. It's a separate qutebrowser with its own logins,
-  and it never touches Raja's windows. It shows in an "Agent browser" tab
-  that qbctl opens in your Herdr space without switching to it, so Raja can
-  watch. Use Raja's own browser (no `--profile`) only for a site that needs
-  his login, and only when he agrees.
+  `qbctl --profile agent`: a separate qutebrowser for your Herdr space, with
+  that space's own logins. It never touches Raja's windows or other spaces'
+  agent browsers. It shows in your space's "Agent browser" tab, which qbctl
+  opens without switching to it, so Raja can watch. Outside a Herdr terminal
+  (a `systemd-run` job), pass `--space ID` or set `QBCTL_SPACE`. Use Raja's
+  own browser (no `--profile`) only for a site that needs his login, and only
+  when he agrees.
 - For forms: `qbctl form` lists every field (label, value, required, options,
   errors) and the buttons. `qbctl fill-form '{"Label": value}'` fills by label
   (text, choices, dropdowns, checkboxes, files), and `qbctl upload CSS FILE`
   attaches files. Run `form` again afterwards to check values and errors.
-- The submit guard refuses (exit code 4) clicks and keys that submit, apply,
-  pay, send or delete. Ask Raja before rerunning with `--confirm`. Never get
-  round it with `qbctl js` or `qbctl cmd`.
+  Fields inside frames aren't listed: open the frame's `src` (in `form`'s
+  "frames") and fill there. `qbctl js` sees the DOM, not the page's JS globals.
+- The submit guard refuses (exit code 4) clicks, choices and keys that submit,
+  apply, pay, send or delete. Ask Raja before rerunning with `--confirm`. For
+  a run he approved on one site (say, many report downloads), set
+  `QBCTL_ALLOW_SUBMIT=URL-PREFIX`. Never get round it with `qbctl js` or
+  `qbctl cmd`.
+- A JavaScript alert or confirm freezes the page: every command then fails
+  with "a dialog may be open". Close it with `qbctl dialog dismiss`;
+  `dialog accept` needs `--confirm`.
 - The Browser Agent MCP tools work only in a Chrome or Firefox tab Raja hands
   over. They can't run JavaScript or see downloads.
 - Before any bulk download, read the site's terms of use. If they restrict
@@ -95,6 +104,7 @@ In every session where you talk with Raja directly:
   --user` unit.
 - Change browser settings only with `:set --temp`, and restore them. When
   done, close the agent browser with `qbctl --profile agent quit`: memory is
-  shared.
+  shared. Don't close it while it holds something Raja hasn't finished with,
+  such as a filled form waiting for him to submit.
 - Open a menu and choose from it in one call (`qbctl select`, or a single
   `qbctl js`). Try `.click()` before synthetic mouse events.
