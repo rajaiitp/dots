@@ -112,6 +112,8 @@ c.content.mute = True
 c.content.notifications.enabled = False
 c.content.geolocation = False
 c.window.title_format = "{{perc}}{{current_title}}{{title_sep}}qbctl:{name}"
+# Commands from qbctl must never raise the window (Hyprland would show special:qbctl).
+c.new_instance_open_target = "tab-silent"
 '''
 
 
@@ -132,8 +134,12 @@ class Browser:
             self.runtime = base / "runtime"
             self.sessions = base / "data/sessions"
             self.config_dir = base / "config"
+            # tab-silent: commands sent to it (all of qbctl's) never raise its window. Otherwise
+            # each one asks for focus, and Hyprland (focus_on_activate) pops special:qbctl
+            # open over whatever Raja is doing. Set here too, in case the config lacks it.
             self.launch = ["uwsm-app", "--", "qutebrowser", "--basedir", str(base),
-                           "--desktop-file-name", f"qbctl-{name}", "about:blank"]
+                           "--desktop-file-name", f"qbctl-{name}",
+                           "--set", "new_instance_open_target", "tab-silent", "about:blank"]
 
 
 B = Browser(None)
@@ -1068,6 +1074,8 @@ def cmd_show(a):
     ensure_running()
     if not a.overlay and herdr_agent_tab(focus=True):
         done({"ok": True, "shown": "Herdr tab: Agent browser"})
+    # herdr-browser closes a special:qbctl overlay nobody asked for; this marks it as asked for.
+    (OUT / "overlay-wanted").touch()
     r = subprocess.run(["hyprctl", "dispatch", f'hl.dsp.workspace.toggle_special("{AGENT_WORKSPACE}")'],
                        capture_output=True, text=True)
     done({"ok": r.returncode == 0, "shown": "overlay special:qbctl (run again to hide)", "output": (r.stdout + r.stderr).strip()})

@@ -78,6 +78,9 @@ QB_CLASSES = ("org.qutebrowser.qutebrowser", "qutebrowser")
 # only; otherwise it waits on its own hidden workspace (~/.config/hypr/qbctl.lua).
 AGENT_CLASSES = ("qbctl-agent",)
 AGENT_HIDDEN = "special:qbctl"
+# `qbctl show --overlay` touches this: only then may special:qbctl show as an overlay.
+AGENT_OVERLAY_WANTED = Path(os.environ.get("XDG_CACHE_HOME", Path.home() / ".cache")) / "qbctl/overlay-wanted"
+AGENT_OVERLAY_GRACE = 15 * 60  # seconds
 AGENT_NAME = "Agent browser"  # keep in sync with mods/browser and mods/tabs-raja
 MARK = "#FE01FD"  # must match the marker colour in the mod
 TICK_ACTIVE, TICK_IDLE = 0.05, 1.0  # Herdr status polling: Browser tab exists / not
@@ -462,10 +465,19 @@ class Glue:
     # -- one decision --
 
     def no_overlay(self) -> None:
-        """The hidden workspace must never show as an overlay (e.g. a window asking for focus)."""
+        """The hidden workspaces must never show as an overlay (e.g. a window asking for focus).
+        The agents' one may, for a while after `qbctl show --overlay` asked for it."""
         for m in hypr_json("monitors") or []:
-            if m.get("specialWorkspace", {}).get("name") == HIDDEN:
-                dispatch(f'hl.dsp.workspace.toggle_special("{HIDDEN.split(":", 1)[1]}")')
+            name = m.get("specialWorkspace", {}).get("name")
+            if name == HIDDEN or (name == AGENT_HIDDEN and not self.agent_overlay_wanted()):
+                dispatch(f'hl.dsp.workspace.toggle_special("{name.split(":", 1)[1]}")')
+
+    @staticmethod
+    def agent_overlay_wanted() -> bool:
+        try:
+            return time.time() - AGENT_OVERLAY_WANTED.stat().st_mtime < AGENT_OVERLAY_GRACE
+        except OSError:
+            return False
 
     def step(self, status: dict | None) -> None:
         self.children = [c for c in self.children if c.poll() is None]
