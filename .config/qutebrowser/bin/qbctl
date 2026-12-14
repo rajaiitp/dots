@@ -1,9 +1,13 @@
 #!/usr/bin/env python3
 """qbctl: drive qutebrowser from the command line (for agents and scripts).
 
-Talks to qutebrowser's IPC socket directly; page contents come back through the
-qbctl-dump userscript. Works while the window is hidden. Starts qutebrowser if
-it isn't running.
+Talks to qutebrowser's IPC socket; page contents come back through the qbctl-dump
+userscript. Agent profiles also get a DevTools (CDP) port on 127.0.0.1, random per
+launch, recorded in runtime/cdp-port (0600). Through it page scripts run in an isolated
+world of any frame, clicks are real mouse events, files are set natively, and a command
+takes ~0.2 s; CSS selectors and text search reach into web components (open shadow
+roots). Raja's own browser has no port. Works while the window is hidden. Starts
+qutebrowser if it isn't running. QBCTL_CDP=0: no port at launch, never use one.
 
 Which browser:
   (default)          Raja's own qutebrowser: his logins, the Herdr Browser tab.
@@ -21,18 +25,22 @@ Which browser:
   qbctl read [--html] [--max N]
                                the current page as JSON: url, title, text (or html path)
   qbctl links [--max N]        visible links: text and href
-  qbctl js 'EXPR' [--body]     run JavaScript in the page; prints {ok, value} or {ok: false, error}.
+  qbctl js 'EXPR' [--body] [--frame N] [--main]
+                               run JavaScript in the page; prints {ok, value} or {ok: false, error}.
                                An expression, or with --body statements that end in return.
                                await works; syntax errors and exceptions come back with their message.
-                               It sees the page's DOM but not its JS globals (an isolated world:
-                               window.__NEXT_DATA__ and the like are undefined; read the DOM instead).
+                               It sees the page's DOM but not its JS globals (an isolated world);
+                               --main runs in the page's own world (window.__NEXT_DATA__ and the like),
+                               --frame N in frame N (agent browsers: N as in form's refs).
   qbctl click 'CSS' [--nth N]  click the element matching the selector (the first, or the Nth)
   qbctl click --text 'TEXT' [--role ROLE] [--exact] [--nth N] ['CSS']
                                click the visible element showing TEXT (or its aria-label): exact matches
                                before partial ones, the innermost element; ROLE or CSS narrows it.
-                               Clicks like a mouse (qutebrowser's :click-element): new-tab links and
-                               pop-ups open as tabs; an element covered by another (a cookie banner)
-                               is refused: close that first, or --js for a script click.
+                               Clicks like a mouse (CDP, or qutebrowser's :click-element): new-tab
+                               links and pop-ups open as tabs ("new_tab": true); an element covered
+                               by another (a cookie banner) is refused: close that first, or --js for
+                               a script click. In an agent browser --text also searches frames, and
+                               CSS may be a form ref such as frame1:#email.
                                --confirm: Raja agreed to a guarded action (see Submit guard)
   qbctl select 'CSS' 'OPTION' [--value]
                                choose OPTION (by its text, or its value) in a <select> or a custom
@@ -41,8 +49,10 @@ Which browser:
   qbctl upload 'CSS' FILE...   attach local file(s) to a file field, or the field near CSS (an
                                "Upload" button, a drop zone); works in hidden windows, no picker
   qbctl form                   the page's form: every field with a ref, label, kind, value, required,
-                               options and errors, plus its buttons (guarded ones marked). Fields in
-                               frames aren't listed: "frames" gives their src; open it and fill there
+                               options and errors, plus its buttons (guarded ones marked). In an agent
+                               browser fields in frames are listed too, with refs like frame1:#email
+                               that fill, click, select, upload and fill-form take; without CDP,
+                               "frames" gives their src: open it and fill there
   qbctl fill-form 'JSON' | --file F
                                fill fields by label or ref: {"Email": "a@b.c", "Need a visa?": "Yes",
                                "Resume": "~/cv.pdf", "I agree": true}; text, choices, dropdowns,
@@ -55,8 +65,9 @@ Which browser:
   qbctl wait [--text T | --selector CSS] [--timeout S]
                                wait until the page has loaded, or until T shows / CSS is visible
   qbctl dialog dismiss | accept [TEXT] --confirm
-                               answer a JavaScript alert/confirm/prompt (they freeze the page: every
-                               other command times out). dismiss = Cancel/close; accept needs --confirm
+                               answer a JavaScript alert/confirm/prompt (they freeze the whole browser:
+                               other commands fail, saying a dialog is open). dismiss = Cancel/close;
+                               accept needs --confirm
   qbctl shot [FILE]            screenshot of the visible part of the page (PNG)
   qbctl tabs [--all]           the open tabs, with the current one marked
   qbctl tab N                  switch to tab N (1-based)
@@ -92,7 +103,9 @@ own, logged-in browser. Treat it like your own hands on the keyboard.
 from __future__ import annotations
 
 import argparse
+import base64
 import fcntl
+import hashlib
 import glob
 import json
 import os
@@ -104,6 +117,7 @@ import sys
 import tempfile
 import time
 import urllib.parse
+import urllib.request
 import uuid
 from pathlib import Path
 
@@ -283,7 +297,23 @@ def ensure_running(timeout: float = 25) -> None:
         config = B.config_dir / "config.py"
         if not config.exists():
             config.write_text(AGENT_CONFIG.format(name=B.name))
-    subprocess.Popen(B.launch, start_new_session=True, stdin=subprocess.DEVNULL,
+    launch = list(B.launch)
+    if B.name is not None:
+        # A DevTools port for qbctl (127.0.0.1 only, random each launch, in a 0600 file).
+        # It has no password: any local process could use it, as with the IPC socket.
+        B.runtime.mkdir(parents=True, exist_ok=True, mode=0o700)
+        port_file = B.runtime / "cdp-port"
+        port_file.unlink(missing_ok=True)
+        if os.environ.get("QBCTL_CDP") != "0":
+            with socket.socket() as s:
+                s.bind(("127.0.0.1", 0))
+                port = s.getsockname()[1]
+            fd = os.open(port_file, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+            os.write(fd, str(port).encode())
+            os.close(fd)
+            launch[-1:-1] = ["--qt-flag", f"remote-debugging-port={port}",
+                             "--qt-flag", "remote-allow-origins=http://127.0.0.1"]
+    subprocess.Popen(launch, start_new_session=True, stdin=subprocess.DEVNULL,
                      stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     end = time.time() + timeout
     while time.time() < end:
@@ -316,6 +346,10 @@ def send(*commands: str) -> None:
 def dump(timeout: float = 10, soft: bool = False) -> tuple[dict, Path]:
     """Ask the qbctl-dump userscript for the current page; return its metadata and file stem.
     No answer (a JavaScript dialog blocks the page): exit with an error, or with soft (None, None)."""
+    if cdp() is None and FROZEN:  # an agent browser's DevTools port says so at once
+        if soft:
+            return None, None
+        done({"ok": False, "dialog": True, "error": DIALOG_NOTE})
     rid = uuid.uuid4().hex[:12]
     send(f":spawn --userscript {DUMP if DUMP.exists() else 'qbctl-dump'} {rid}")
     meta = OUT / f"{rid}.json"
@@ -417,9 +451,339 @@ __CODE__
 })();"""
 
 
-def js(expr: str, body: bool = False, timeout: float = 10, guard: str | None = None, check: bool = False) -> dict:
-    """Run JavaScript in the page (as the body of an async function, so await works).
-    The result travels back through an attribute on a <template> in the page's DOM."""
+# ---------- the Chrome DevTools Protocol (agent profiles) ----------
+#
+# qbctl starts every agent profile with a DevTools port on 127.0.0.1 (random, recorded in
+# its runtime dir, websocket origins restricted). Scripts then run straight through it: in
+# an isolated world of any frame, results back over the socket, clicks as real mouse events,
+# files set natively. Raja's own browser never gets a port; it, and an agent browser started
+# without one, use qutebrowser's IPC socket as before.
+
+class CDPError(Exception):
+    pass
+
+
+class WebSocket:
+    """A minimal RFC 6455 client: text messages over a local socket, no extensions."""
+
+    def __init__(self, url: str, timeout: float = 3):
+        u = urllib.parse.urlsplit(url)
+        self.sock = socket.create_connection((u.hostname, u.port or 80), timeout=timeout)
+        key = base64.b64encode(os.urandom(16)).decode()
+        self.sock.sendall((f"GET {u.path or '/'} HTTP/1.1\r\nHost: {u.hostname}:{u.port}\r\nUpgrade: websocket\r\n"
+                           f"Connection: Upgrade\r\nSec-WebSocket-Key: {key}\r\nSec-WebSocket-Version: 13\r\n\r\n").encode())
+        head = b""
+        while b"\r\n\r\n" not in head:
+            chunk = self.sock.recv(4096)
+            if not chunk:
+                raise CDPError("websocket handshake: connection closed")
+            head += chunk
+        head, self.buf = head.split(b"\r\n\r\n", 1)
+        if b" 101 " not in head.split(b"\r\n", 1)[0]:
+            raise CDPError("websocket refused: " + head.split(b"\r\n", 1)[0].decode(errors="replace"))
+        accept = base64.b64encode(hashlib.sha1((key + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11").encode()).digest())
+        if accept not in head:
+            raise CDPError("websocket handshake: wrong accept key")
+
+    def _read(self, n: int) -> bytes:
+        while len(self.buf) < n:
+            chunk = self.sock.recv(max(65536, n - len(self.buf)))
+            if not chunk:
+                raise CDPError("websocket closed")
+            self.buf += chunk
+        out, self.buf = self.buf[:n], self.buf[n:]
+        return out
+
+    def _frame(self, opcode: int, data: bytes) -> None:
+        n, mask = len(data), os.urandom(4)
+        head = bytes([0x80 | opcode]) + (bytes([0x80 | n]) if n < 126 else bytes([0x80 | 126]) + n.to_bytes(2, "big")
+                                         if n < 65536 else bytes([0x80 | 127]) + n.to_bytes(8, "big"))
+        masked = (int.from_bytes(data, "big") ^ int.from_bytes((mask * (n // 4 + 1))[:n], "big")).to_bytes(n, "big") if n else b""
+        self.sock.sendall(head + mask + masked)
+
+    def send(self, text: str) -> None:
+        self._frame(0x1, text.encode())
+
+    def recv(self) -> str:
+        parts = []
+        while True:
+            b1, b2 = self._read(2)
+            n = b2 & 0x7F
+            if n == 126:
+                n = int.from_bytes(self._read(2), "big")
+            elif n == 127:
+                n = int.from_bytes(self._read(8), "big")
+            mask = self._read(4) if b2 & 0x80 else None
+            data = self._read(n)
+            if mask:
+                data = bytes(b ^ mask[i % 4] for i, b in enumerate(data))
+            op = b1 & 0x0F
+            if op == 0x8:
+                raise CDPError("websocket closed by the browser")
+            if op == 0x9:
+                self._frame(0xA, data)  # ping: pong
+                continue
+            if op == 0xA:
+                continue
+            parts.append(data)
+            if b1 & 0x80:
+                return b"".join(parts).decode()
+
+
+class CDP:
+    """One page (tab) of an agent browser."""
+
+    def __init__(self, target: dict):
+        self.target = target
+        self.ws = WebSocket(target["webSocketDebuggerUrl"])
+        self.next_id = 0
+        self.contexts: dict[tuple[str, bool], int] = {}
+        self._frames: list[dict] | None = None
+        self.events: list[dict] = []  # notifications seen while waiting for answers (after Page.enable)
+
+    def call(self, method: str, params: dict | None = None, timeout: float = 10) -> dict:
+        """A command and its result; socket.timeout if the browser doesn't answer (a dialog)."""
+        self.next_id += 1
+        mid = self.next_id
+        self.ws.sock.settimeout(timeout)
+        self.ws.send(json.dumps({"id": mid, "method": method, "params": params or {}}))
+        end = time.time() + timeout
+        while True:
+            if time.time() > end:
+                raise socket.timeout(f"{method}: no answer")
+            msg = json.loads(self.ws.recv())
+            if msg.get("id") == mid:
+                if "error" in msg:
+                    raise CDPError(msg["error"].get("message", "error"))
+                return msg.get("result", {})
+            if "method" in msg:
+                self.events.append(msg)
+
+    def pump(self, seconds: float) -> None:
+        """Collect notifications for a while."""
+        import select
+        end = time.time() + seconds
+        while (left := end - time.time()) > 0:
+            if not self.ws.buf and not select.select([self.ws.sock], [], [], left)[0]:
+                return
+            self.ws.sock.settimeout(3)
+            msg = json.loads(self.ws.recv())
+            if "method" in msg:
+                self.events.append(msg)
+
+    def watch(self) -> None:
+        """Start noting what the next action starts (navigation, new window, dialog)."""
+        self.call("Page.enable", timeout=5)
+        self.events.clear()
+
+    def started(self, wait: float = 0.7) -> str:
+        """What the action since watch() started: 'dialog', 'window', 'nav', 'same-page' or ''."""
+        main = self.frames()[0]["id"]
+        end = time.time() + wait
+        while True:
+            seen = ""
+            for e in self.events:
+                m, p = e["method"], e.get("params", {})
+                if m == "Page.javascriptDialogOpening":
+                    return "dialog"
+                if m == "Page.windowOpen":
+                    seen = seen or "window"
+                elif m in ("Page.frameRequestedNavigation", "Page.frameStartedLoading", "Page.frameScheduledNavigation") \
+                        and p.get("frameId") == main:
+                    seen = seen or "nav"
+                elif m == "Page.navigatedWithinDocument" and p.get("frameId") == main:
+                    seen = seen or "same-page"
+            if seen or time.time() >= end:
+                return seen
+            try:
+                self.pump(min(0.1, end - time.time()))
+            except (OSError, CDPError):
+                return "dialog"  # the browser stopped answering: a dialog freezes it
+
+    def frames(self, fresh: bool = False) -> list[dict]:
+        """The page's frames, depth first: 0 is the page itself."""
+        if self._frames is None or fresh:
+            out = []
+            def walk(node):
+                out.append({"id": node["frame"]["id"], "url": node["frame"].get("url", "")})
+                for child in node.get("childFrames", []):
+                    walk(child)
+            walk(self.call("Page.getFrameTree", timeout=5)["frameTree"])
+            self._frames = out
+        return self._frames
+
+    def context(self, frame: int, main: bool = False) -> int:
+        """Frame FRAME's isolated qbctl world (the page can't see or change our code), or with
+        main its own world."""
+        frames = self.frames()
+        if frame >= len(frames):
+            raise CDPError(f"no frame {frame}: the page has {len(frames)}")
+        fid = frames[frame]["id"]
+        if (fid, main) not in self.contexts:
+            if main:  # Runtime.enable announces every frame's contexts
+                self.events.clear()
+                self.call("Runtime.enable", timeout=5)
+                self.pump(0.2)
+                for e in self.events:
+                    ctx = e.get("params", {}).get("context", {})
+                    aux = ctx.get("auxData") or {}
+                    if e["method"] == "Runtime.executionContextCreated" and aux.get("frameId") == fid and aux.get("isDefault"):
+                        self.contexts[(fid, True)] = ctx["id"]
+                self.call("Runtime.disable", timeout=5)
+                if (fid, True) not in self.contexts:
+                    raise CDPError(f"frame {frame} has no page context yet")
+            else:
+                self.contexts[(fid, False)] = self.call(
+                    "Page.createIsolatedWorld", {"frameId": fid, "worldName": "qbctl", "grantUniveralAccess": True},
+                    5)["executionContextId"]
+        return self.contexts[(fid, main)]
+
+    def evaluate(self, expression: str, frame: int = 0, main: bool = False, timeout: float = 10,
+                 by_value: bool = True) -> dict:
+        params = {"expression": expression, "awaitPromise": True, "returnByValue": by_value, "userGesture": True}
+        for attempt in (1, 2):
+            if frame or not main:
+                params["contextId"] = self.context(frame, main)
+            try:
+                return self.call("Runtime.evaluate", params, timeout)
+            except CDPError as e:
+                if attempt == 2 or "context" not in str(e).lower():
+                    raise
+                self.contexts.clear()  # the page navigated: its worlds are gone
+                self._frames = None
+        raise CDPError("unreachable")
+
+
+_CDP: CDP | bool | None = None  # this run's connection: None not tried yet, False unavailable
+FROZEN = False  # the browser has a port but doesn't answer on it: a JavaScript dialog is open
+
+
+def cdp_port() -> int | None:
+    if B.name is None or os.environ.get("QBCTL_CDP") == "0":
+        return None
+    try:
+        port = int((B.runtime / "cdp-port").read_text())
+    except (OSError, ValueError):
+        return None
+    return port if running() else None
+
+
+def cdp() -> CDP | None:
+    """The current tab of this agent browser over CDP, or None (no port: use IPC)."""
+    global _CDP
+    if _CDP is None:
+        _CDP = cdp_connect() or False
+    return _CDP or None
+
+
+def cdp_connect() -> CDP | None:
+    port = cdp_port()
+    if not port:
+        return None
+    global FROZEN
+    try:
+        with urllib.request.urlopen(f"http://127.0.0.1:{port}/json/list", timeout=3) as r:
+            pages = [t for t in json.load(r) if t.get("type") == "page" and t.get("webSocketDebuggerUrl")]
+    except (OSError, ValueError) as e:  # a timeout: a dialog freezes the whole browser, DevTools included
+        FROZEN = isinstance(e, TimeoutError) or isinstance(getattr(e, "reason", None), TimeoutError)
+        return None
+    if len(pages) == 1:
+        return CDP(pages[0])
+    # Several tabs: mark the current one over IPC, then find the mark.
+    rid = "q" + uuid.uuid4().hex[:12]
+    send(f":jseval --quiet document.documentElement.setAttribute('data-qbctl-current', '{rid}')")
+    conns = []
+    for t in pages:
+        try:
+            conns.append(CDP(t))
+        except (OSError, CDPError):
+            pass
+    end = time.time() + 3
+    while time.time() < end:
+        for c in conns:
+            try:
+                v = c.call("Runtime.evaluate", {"expression": "document.documentElement.getAttribute('data-qbctl-current')",
+                                                "returnByValue": True}, 2).get("result", {}).get("value")
+            except (OSError, CDPError):
+                continue
+            if v == rid:
+                return c
+        time.sleep(0.1)
+    return None
+
+
+def cdp_js(c: CDP, code: str, timeout: float, guard: str | None, frame: int, main: bool) -> dict:
+    """Run CODE (an async function body) in frame FRAME's isolated world, or the page's own."""
+    prefix = ""
+    try:
+        if guard is not None:
+            if frame:  # a frame's own URL is not the page's: check the page's just before
+                top = c.frames(fresh=True)[0]["url"]
+                if not top.startswith(guard):
+                    return {"ok": False, "guard": True, "url": top}
+            else:  # in the same step as the action
+                prefix = f"if (!location.href.startsWith({json.dumps(guard)})) return {{ __qbctl_guard: location.href }};\n"
+        r = c.evaluate("(async () => {\n" + prefix + code + "\n})()", frame=frame, main=main, timeout=timeout)
+    except (socket.timeout, TimeoutError):
+        return {"ok": False, "dialog": True, "error": f"no answer from the page within {timeout:g} s: a JavaScript dialog "
+                "may be open (`qbctl dialog dismiss`), or the script is still running (raise --timeout)"}
+    except (CDPError, OSError) as e:
+        return {"ok": False, "error": f"CDP: {e}"}
+    if r.get("exceptionDetails"):
+        d = r["exceptionDetails"]
+        ex = d.get("exception") or {}
+        msg = ex.get("description") or (str(ex["value"]) if "value" in ex else "") or d.get("text") or "exception"
+        return {"ok": False, "error": msg.split("\n")[0]}
+    v = (r.get("result") or {}).get("value")
+    if isinstance(v, dict) and "__qbctl_guard" in v:
+        return {"ok": False, "guard": True, "url": v["__qbctl_guard"]}
+    return {"ok": True, "value": v}
+
+
+def cdp_object(c: CDP, frame: int, selector: str) -> str | None:
+    """A handle (objectId) on the element SELECTOR finds in FRAME, shadow roots included."""
+    r = c.evaluate("(() => {" + DEEP_JS + f"return deepQuery({json.dumps(selector)});" + "})()",
+                   frame=frame, by_value=False, timeout=5)
+    return (r.get("result") or {}).get("objectId")
+
+
+def cdp_click(c: CDP, frame: int, selector: str) -> dict:
+    """A real mouse click at the centre of the element (in any frame): moved, pressed, released."""
+    try:
+        oid = cdp_object(c, frame, selector)
+        if not oid:
+            return {"ok": False, "error": "the element went away before the click"}
+        try:
+            c.call("DOM.scrollIntoViewIfNeeded", {"objectId": oid}, 3)
+        except CDPError:
+            pass
+        quads = c.call("DOM.getContentQuads", {"objectId": oid}, 3).get("quads") or []
+        if not quads:
+            return {"ok": False, "error": "the element has no box on screen to click"}
+        x, y = sum(quads[0][0::2]) / 4, sum(quads[0][1::2]) / 4
+        c.call("Input.dispatchMouseEvent", {"type": "mouseMoved", "x": x, "y": y}, 3)
+        c.call("Input.dispatchMouseEvent", {"type": "mousePressed", "x": x, "y": y, "button": "left", "buttons": 1,
+                                            "clickCount": 1}, 3)
+        c.call("Input.dispatchMouseEvent", {"type": "mouseReleased", "x": x, "y": y, "button": "left", "buttons": 0,
+                                            "clickCount": 1}, 3)
+        return {}
+    except (socket.timeout, TimeoutError):
+        return {"dialog": DIALOG_NOTE}  # the click opened a dialog, which freezes the browser
+    except (CDPError, OSError) as e:
+        return {"ok": False, "error": f"CDP click: {e}"}
+
+
+def split_ref(css: str | None) -> tuple[int, str | None]:
+    """'frame2:#email' (a ref from form) -> (2, '#email'); plain CSS -> (0, css)."""
+    m = re.match(r"^frame(\d+):(.+)$", css or "", re.S)
+    return (int(m.group(1)), m.group(2)) if m else (0, css)
+
+
+def js(expr: str, body: bool = False, timeout: float = 10, guard: str | None = None, check: bool = False,
+       frame: int = 0, main: bool = False) -> dict:
+    """Run JavaScript in the page (as the body of an async function, so await works): over CDP
+    in an agent browser that has a port (any frame; main = the page's own JS world), else
+    through qutebrowser's :jseval, the result travelling back on a <template> in the DOM."""
     code = expr if body else f"return (\n{expr}\n);"
     checked = False
     if check:
@@ -427,6 +791,14 @@ def js(expr: str, body: bool = False, timeout: float = 10, guard: str | None = N
         if err:
             return {"ok": False, "error": err}
         checked = find_node() is not None
+    c = cdp()
+    if c:
+        return cdp_js(c, code, timeout, guard, frame, main)
+    if FROZEN:
+        return {"ok": False, "dialog": True, "error": DIALOG_NOTE}
+    if frame or main:
+        return {"ok": False, "error": "frames and --main need an agent browser with a CDP port "
+                "(qbctl starts agent browsers with one; restart this one with qbctl quit)"}
     rid = uuid.uuid4().hex[:12]
     parts = {"RID": json.dumps(rid), "GUARD": json.dumps(guard), "CODE": code}
     script = re.sub(r"__(RID|GUARD|CODE)__", lambda m: parts[m.group(1)], JS_WRAPPER)  # one pass
@@ -499,8 +871,49 @@ def guard_now() -> None:
 
 # ---------- finding things in the page ----------
 
+# Every script searches the document and the open shadow roots inside it (web components).
+DEEP_JS = r"""
+const roots = (() => {
+  const out = [document];
+  const walk = (root) => { for (const e of root.querySelectorAll('*')) if (e.shadowRoot) { out.push(e.shadowRoot); walk(e.shadowRoot); } };
+  walk(document);
+  return out;
+})();
+const deepAll = (sel) => roots.flatMap((r) => [...r.querySelectorAll(sel)]);
+// CSS parts outside brackets, parentheses and quotes, split at spaces (combinators stay with a part).
+const cssParts = (sel) => {
+  const out = []; let cur = '', depth = 0, q = '';
+  for (const ch of sel.trim()) {
+    if (q) { cur += ch; if (ch === q) q = ''; continue; }
+    if (ch === '"' || ch === "'") { q = ch; cur += ch; continue; }
+    if ('[('.includes(ch)) depth++;
+    if ('])'.includes(ch)) depth--;
+    if (/\s/.test(ch) && !depth) { if (cur) out.push(cur); cur = ''; continue; }
+    cur += ch;
+  }
+  if (cur) out.push(cur);
+  return out;
+};
+// A selector may cross into web components at a space, as in 'x-field input' (shadow piercing).
+const deepQuery = (sel) => {
+  for (const r of roots) { const e = r.querySelector(sel); if (e) return e; }
+  const parts = cssParts(sel);
+  for (let k = 1; k < parts.length; k++) {
+    if (/^[>+~]$/.test(parts[k - 1]) || /^[>+~]$/.test(parts[k])) continue;
+    const head = parts.slice(0, k).join(' '), rest = parts.slice(k).join(' ');
+    let hosts;
+    try { hosts = deepAll(head).filter((h) => h.shadowRoot); } catch (_) { return null; }
+    for (const h of hosts) {
+      const e = h.shadowRoot.querySelector(rest);
+      if (e) return e;
+    }
+  }
+  return null;
+};
+"""
+
 # Shared by click --text, select and download: what is visible, its label, text search.
-FINDER = r"""
+FINDER = DEEP_JS + r"""
 const norm = (s) => (s || '').replace(/\s+/g, ' ').trim();
 const shown = (el) => el.getClientRects().length > 0 && getComputedStyle(el).visibility !== 'hidden';
 const label = (el) => norm(el.innerText || el.value || el.getAttribute('aria-label') || el.title || '');
@@ -554,23 +967,25 @@ function byText(text, within, role, exact) {
   const want = norm(text).toLowerCase();
   const sel = within || (role ? '[role="' + role + '"]' + (IMPLICIT[role] ? ',' + IMPLICIT[role] : '') : CLICKABLE);
   // Its text, or its aria-label (an icon button: ">" with aria-label "Next month").
-  const pool = [...document.querySelectorAll(sel)].filter(shown)
+  const pool = deepAll(sel).filter(shown)
     .map((el) => [el, label(el).toLowerCase(), norm(el.getAttribute('aria-label') || el.title || '').toLowerCase()]);
   let hits = pool.filter(([, t, a]) => t === want || a === want).map(([el]) => el);
   if (!hits.length && !exact) hits = pool.filter(([, t, a]) => t.includes(want) || (a && a.includes(want))).map(([el]) => el);
   if (!hits.length && !within && !role) {
     // Not a usual clickable (say a div with a click handler): the element holding the text.
-    const walk = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
     const found = [];
-    for (let n = walk.nextNode(); n; n = walk.nextNode())
-      if (n.parentElement && norm(n.nodeValue).toLowerCase().includes(want) && shown(n.parentElement)) found.push(n.parentElement);
+    for (const root of roots) {
+      const walk = document.createTreeWalker(root === document ? document.body : root, NodeFilter.SHOW_TEXT);
+      for (let n = walk.nextNode(); n; n = walk.nextNode())
+        if (n.parentElement && norm(n.nodeValue).toLowerCase().includes(want) && shown(n.parentElement)) found.push(n.parentElement);
+    }
     const whole = found.filter((el) => label(el).toLowerCase() === want);
     hits = whole.length ? whole : (exact ? [] : found);
   }
   return innermost(hits);
 }
 function target(css, text, role, exact, nth) {
-  const hits = text !== null ? byText(text, css, role, exact) : [...document.querySelectorAll(css)];
+  const hits = text !== null ? byText(text, css, role, exact) : deepAll(css);
   if (!hits.length) throw new Error(text !== null ? 'nothing visible shows the text ' + JSON.stringify(text) : 'no element matches ' + css);
   if (nth > hits.length) throw new Error('only ' + hits.length + ' element(s) match, not ' + nth);
   return [hits[nth - 1], hits.length];
@@ -578,7 +993,7 @@ function target(css, text, role, exact, nth) {
 """
 
 CLICK_JS = FINDER + r"""
-for (const old of document.querySelectorAll('[data-qbctl-click]')) old.removeAttribute('data-qbctl-click');
+for (const old of deepAll('[data-qbctl-click]')) old.removeAttribute('data-qbctl-click');
 const [el, matches] = target(__CSS__, __TEXT__, __ROLE__, __EXACT__, __NTH__);
 if (!allowed(__CONFIRM__) && risky(el)) return refuse(el);
 el.scrollIntoView({ block: 'center', inline: 'center' });
@@ -592,7 +1007,9 @@ if (__SCRIPTED__ || el.matches('input[type=checkbox], input[type=radio]')) {
 // Otherwise qutebrowser clicks it like a mouse (:click-element on this mark), which lands on
 // whatever is on top at its centre: refuse if that is something else.
 const r = el.getBoundingClientRect();
-const top = document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2);
+let top = document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2);
+for (let inner; top && top.shadowRoot && (inner = top.shadowRoot.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2)) && inner !== top; )
+  top = inner;  // into web components
 if (top && top !== el && !el.contains(top) && !top.contains(el) && !(el.labels && [...el.labels].some((l) => l.contains(top))))
   return { ok: false, covered: true, error: 'covered by ' + top.tagName.toLowerCase() + (top.id ? '#' + top.id : '')
     + (label(top) ? ' "' + label(top).slice(0, 60) + '"' : '') + ': close that first (a cookie banner or dialog?), or use --js for a script click' };
@@ -602,7 +1019,7 @@ return result;
 
 SELECT_JS = FINDER + r"""
 const css = __CSS__, want = norm(__OPTION__).toLowerCase(), byValue = __BYVALUE__, option = __OPTION__;
-const trig = document.querySelector(css);
+const trig = deepQuery(css);
 if (!trig) throw new Error('no element matches ' + css);
 const pick = (els, text, value) => byValue ? els.find((e) => value(e) === option)
   : (els.find((e) => text(e).toLowerCase() === want) || els.find((e) => text(e).toLowerCase().includes(want)));
@@ -622,9 +1039,9 @@ if (trig instanceof HTMLSelectElement) {
 const OPTS = '[role=option],[role=menuitem],[role=menuitemradio],[role=menuitemcheckbox],[role=listbox] li,[role=menu] li';
 const options = () => {
   const id = trig.getAttribute('aria-controls') || trig.getAttribute('aria-owns');
-  const scope = id && document.getElementById(id);
+  const scope = id && deepQuery('#' + CSS.escape(id));
   const own = scope ? [...scope.querySelectorAll(OPTS)].filter(shown) : [];
-  return own.length ? own : [...document.querySelectorAll(OPTS)].filter(shown);
+  return own.length ? own : deepAll(OPTS).filter(shown);
 };
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const find = () => pick(options(), label, (e) => e.getAttribute('data-value') ?? e.getAttribute('value') ?? '');
@@ -654,8 +1071,8 @@ await sleep(300);
 return { ok: true, kind: 'dropdown', chosen: label(o), shows: label(trig).slice(0, 120) };
 """
 
-FILL_JS = r"""
-const el = document.querySelector(__CSS__);
+FILL_JS = DEEP_JS + r"""
+const el = deepQuery(__CSS__);
 if (!el) throw new Error('no element matches ' + __CSS__);
 const want = __VALUE__, norm = (s) => (s || '').replace(/\s+/g, ' ').trim();
 if (el.disabled) throw new Error('the field is disabled');
@@ -689,9 +1106,10 @@ return { ...out, ok: false, error: 'the field shows ' + JSON.stringify(got.slice
 """
 
 
-UPLOAD_JS = r"""
+# Upload, part 1: the file field for the element CSS names (or none: a drop zone).
+FILE_FIELD_JS = DEEP_JS + r"""
 const norm = (s) => (s || '').replace(/\s+/g, ' ').trim();
-const el = document.querySelector(__CSS__);
+const el = deepQuery(__CSS__);
 if (!el) throw new Error('no element matches ' + __CSS__);
 // The file field itself, the one inside the element, or the one beside it (an "Upload" button's):
 // never further up than the rest of the form (any other field ends the search).
@@ -705,6 +1123,41 @@ for (let p = el.parentElement, i = 0; !inp && p && p !== document.body && i < 4;
   if (near.length > 1) break;
   inp = near[0] || null;
 }
+"""
+
+# Upload, part 3: what the page shows now, and whether the files fit the field's accept list.
+FILE_REPORT_JS = r"""
+let box = inp || el;  // what the page now shows around the field
+for (let i = 0; i < 4 && box.parentElement && box.parentElement !== document.body && !box.parentElement.querySelector(OTHER); i++)
+  box = box.parentElement;
+// Browsers don't enforce a field's accept list on attached files; the site may reject them later.
+const accept = inp && inp.accept ? inp.accept.split(',').map((s) => s.trim().toLowerCase()).filter(Boolean) : [];
+const fits = (f) => !accept.length || accept.some((a) => a.startsWith('.') ? f.name.toLowerCase().endsWith(a)
+  : a.endsWith('/*') ? f.type.startsWith(a.slice(0, -1)) : f.type === a);
+const wrong = files.filter((f) => !fits(f)).map((f) => f.name);
+return { ok: true, via: inp ? 'file field' : 'drop', files: inp ? [...inp.files].map((f) => f.name + ' (' + f.size + ' B)')
+         : files.map((f) => f.name), shows: norm(box.innerText).slice(0, 160),
+         ...(wrong.length ? { warning: 'not of the types this field accepts (' + inp.accept + '): ' + wrong.join(', ') } : {}) };
+"""
+
+# CDP upload: mark the field (or say there is none), qbctl sets its files natively, then reports.
+UPLOAD_FIND_JS = FILE_FIELD_JS + r"""
+if (!inp) return { ok: true, input: false };
+if (__COUNT__ > 1 && !inp.multiple) throw new Error('this file field takes one file');
+for (const old of deepAll('[data-qbctl-file]')) old.removeAttribute('data-qbctl-file');
+inp.setAttribute('data-qbctl-file', __RID__);
+return { ok: true, input: true };
+"""
+UPLOAD_CHECK_JS = DEEP_JS + r"""
+const norm = (s) => (s || '').replace(/\s+/g, ' ').trim();
+const OTHER = 'input:not([type=hidden]):not([type=file]), textarea, select, [role=combobox]';
+const inp = deepQuery('[data-qbctl-file="' + __RID__ + '"]'), el = inp;
+if (!inp) throw new Error('the file field went away (the page re-rendered it?): check with qbctl form');
+const files = [...inp.files];
+""" + FILE_REPORT_JS
+
+# Without CDP: the files travel into the page as base64 and are set (or dropped) by script.
+UPLOAD_JS = FILE_FIELD_JS + r"""
 const files = __FILES__.map((f) => new File([Uint8Array.from(atob(f.b64), (c) => c.charCodeAt(0))], f.name,
                                              { type: f.type, lastModified: Date.now() }));
 const dt = new DataTransfer();
@@ -719,26 +1172,15 @@ if (inp) {
     el.dispatchEvent(new DragEvent(type, { bubbles: true, cancelable: true, dataTransfer: dt }));
 }
 await new Promise((r) => setTimeout(r, 1500));
-let box = inp || el;  // what the page now shows around the field
-for (let i = 0; i < 4 && box.parentElement && box.parentElement !== document.body && !box.parentElement.querySelector(OTHER); i++)
-  box = box.parentElement;
-// Browsers don't enforce a field's accept list on attached files; the site may reject them later.
-const accept = inp && inp.accept ? inp.accept.split(',').map((s) => s.trim().toLowerCase()).filter(Boolean) : [];
-const fits = (f) => !accept.length || accept.some((a) => a.startsWith('.') ? f.name.toLowerCase().endsWith(a)
-  : a.endsWith('/*') ? f.type.startsWith(a.slice(0, -1)) : f.type === a);
-const wrong = files.filter((f) => !fits(f)).map((f) => f.name);
-return { ok: true, via: inp ? 'file field' : 'drop', files: inp ? [...inp.files].map((f) => f.name + ' (' + f.size + ' B)')
-         : files.map((f) => f.name), shows: norm(box.innerText).slice(0, 160),
-         ...(wrong.length ? { warning: 'not of the types this field accepts (' + inp.accept + '): ' + wrong.join(', ') } : {}) };
-"""
+""" + FILE_REPORT_JS
 
 # The page's form fields, each with a ref (a CSS selector) that later commands can use.
 FORM_JS = FINDER + r"""
 const cssId = (id) => /^[A-Za-z_][\w-]*$/.test(id) ? '#' + id : '[id="' + id.replace(/"/g, '\\"') + '"]';
-for (const old of document.querySelectorAll('[data-qbctl-ref]')) old.removeAttribute('data-qbctl-ref');
+for (const old of deepAll('[data-qbctl-ref]')) old.removeAttribute('data-qbctl-ref');
 let n = 0;
-const ref = (el) => {
-  if (el.id && document.querySelectorAll(cssId(el.id)).length === 1) return cssId(el.id);
+const ref = (el) => {  // an #id if unique in the document, else a mark (always inside a shadow root)
+  if (el.id && el.getRootNode() === document && document.querySelectorAll(cssId(el.id)).length === 1) return cssId(el.id);
   const r = 'q' + (++n);
   el.setAttribute('data-qbctl-ref', r);
   return '[data-qbctl-ref="' + r + '"]';
@@ -773,7 +1215,8 @@ function labelFor(el) {
   if (el.tagName === 'FIELDSET') { const lg = el.querySelector('legend'); if (lg && norm(lg.innerText)) return [norm(lg.innerText), lg]; }
   if (el.labels && el.labels.length && norm(el.labels[0].innerText)) return [norm([...el.labels].map((l) => l.innerText).join(' ')), el.labels[0]];
   if (el.getAttribute('aria-label')) return [norm(el.getAttribute('aria-label')), null];
-  const by = (el.getAttribute('aria-labelledby') || '').split(/\s+/).map((i) => i && document.getElementById(i)).filter(Boolean);
+  const byId = (i) => (el.getRootNode().getElementById ? el.getRootNode().getElementById(i) : null) || document.getElementById(i);
+  const by = (el.getAttribute('aria-labelledby') || '').split(/\s+/).map((i) => i && byId(i)).filter(Boolean);
   if (by.length && norm(by.map((l) => l.innerText).join(' '))) return [norm(by.map((l) => l.innerText).join(' ')), by[0]];
   const top = ownBox(el);
   for (let node = el; node && node !== document.body; node = node.parentElement) {
@@ -801,7 +1244,7 @@ const ERR = '[role=alert], [class*=error i], [class*=invalid i], [class~=err], [
 const errorOf = (el) => {
   const ids = [el.getAttribute('aria-errormessage'), ...(el.getAttribute('aria-describedby') || '').split(/\s+/)].filter(Boolean);
   for (const id of ids) {
-    const x = document.getElementById(id);
+    const x = (el.getRootNode().getElementById ? el.getRootNode().getElementById(id) : null) || document.getElementById(id);
     if (x && norm(x.innerText) && (x.matches(ERR) || el.getAttribute('aria-invalid') === 'true')) return norm(x.innerText).slice(0, 200);
   }
   const e = [...ownBox(el).querySelectorAll(ERR)].find((x) => norm(x.innerText) && x !== el && !x.contains(el));
@@ -812,14 +1255,14 @@ const errorOf = (el) => {
   return el.getAttribute('aria-invalid') === 'true' ? 'invalid' : '';
 };
 const fields = [], seen = new Set();
-for (const el of document.querySelectorAll('input, textarea, select, [role=combobox], [contenteditable=true]')) {
+for (const el of deepAll('input, textarea, select, [role=combobox], [contenteditable=true]')) {
   if (seen.has(el)) continue;
   const type = (el.getAttribute('type') || (el.tagName === 'INPUT' ? 'text' : el.tagName)).toLowerCase();
   if (['hidden', 'submit', 'button', 'reset', 'image'].includes(type)) continue;
   if (type !== 'file' && !shown(el)) continue;  // file fields are often hidden behind a button
   if (el.name === 'g-recaptcha-response') continue;
   if (type === 'radio') {
-    const group = el.name ? [...document.querySelectorAll('input[type=radio]')].filter((r) => r.name === el.name) : [el];
+    const group = el.name ? [...el.getRootNode().querySelectorAll('input[type=radio]')].filter((r) => r.name === el.name) : [el];
     group.forEach((r) => seen.add(r));
     // The question: the fieldset's legend, else the label before the smallest box holding the whole group.
     let box = group[0].parentElement;
@@ -845,7 +1288,7 @@ for (const el of document.querySelectorAll('input, textarea, select, [role=combo
 }
 // Choice buttons (Yes/No and the like): buttons that say whether they are pressed or checked, grouped by question.
 const groups = new Map();
-for (const b of document.querySelectorAll('button[aria-pressed], [role=radio]:not(input), [aria-checked]:not(input):not([role=switch])')) {
+for (const b of deepAll('button[aria-pressed], [role=radio]:not(input), [aria-checked]:not(input):not([role=switch])')) {
   if (!shown(b)) continue;
   const q = labelOf(b) === label(b) ? labelOf(b.parentElement) : labelOf(b);
   if (!groups.has(q)) groups.set(q, []);
@@ -857,12 +1300,12 @@ for (const [q, bs] of groups) {
     options: bs.map((b) => ({ ref: ref(b), label: label(b), selected: on(b) })), required: bs.some(required) });
 }
 // Toggle switches (role=switch): on or off, like a checkbox.
-for (const s of document.querySelectorAll('[role=switch]:not(input)')) {
+for (const s of deepAll('[role=switch]:not(input)')) {
   if (!shown(s)) continue;
   fields.push({ ref: ref(s), kind: 'switch', label: labelOf(s) === label(s) ? labelOf(s.parentElement) : labelOf(s),
     value: s.getAttribute('aria-checked') === 'true', required: required(s) });
 }
-const buttons = [...document.querySelectorAll('button, input[type=submit], input[type=button], input[type=image], [role=button]')]
+const buttons = deepAll('button, input[type=submit], input[type=button], input[type=image], [role=button]')
   .filter((b) => shown(b) && (label(b) || submits(b)) && !b.hasAttribute('aria-pressed') && b.getAttribute('role') !== 'radio')
   .slice(0, 40).map((b) => ({ ref: ref(b), text: label(b).slice(0, 60) || '(icon, no text)', guarded: risky(b) }));
 // Frames: their fields aren't listed here (a cross-origin frame can't be read at all).
@@ -884,12 +1327,13 @@ def fill_in(template: str, **values) -> str:
                   if m.group(1).lower() in values else m.group(0), template)
 
 
-def page_action(template: str, timeout: float = 10, **values) -> dict:
-    """Run one of the scripts above; a thrown error or a refused guard comes back as the result."""
+def page_action(template: str, timeout: float = 10, frame: int = 0, **values) -> dict:
+    """Run one of the scripts above (in frame FRAME); a thrown error or a refused guard comes
+    back as the result."""
     for k, v in {"allow": ALLOW_SUBMIT, "confirm": False, "scripted": False, "blur": True,
-                 "rid": uuid.uuid4().hex[:12]}.items():
+                 "rid": "q" + uuid.uuid4().hex[:12]}.items():
         values.setdefault(k, v)
-    r = js(fill_in(template, **values), body=True, timeout=timeout, guard=GUARD)
+    r = js(fill_in(template, **values), body=True, timeout=timeout, guard=GUARD, frame=frame)
     if r.get("ok") and isinstance(r.get("value"), dict):
         return r["value"]
     return r
@@ -903,19 +1347,67 @@ def click_values(a) -> dict:
 
 
 def click(values: dict, scripted: bool = False) -> dict:
-    """Find, guard and mark the element in one script, then have qutebrowser click the mark like
-    a mouse (trusted events; links and pop-ups open as for a person). Two steps, so a click that
-    navigates can't lose the result."""
+    """Find, guard and mark the element in one script, then click the mark like a mouse: over
+    CDP (any frame), else with qutebrowser's :click-element. Trusted events; links and pop-ups
+    open as for a person. Two steps, so a click that navigates can't lose the result.
+    --text without CSS also searches the page's frames (agent browsers with CDP)."""
+    frame, css = split_ref(values.get("css"))
+    values = values | {"css": css}
     rid = "q" + uuid.uuid4().hex[:12]  # unquoted in the selector: must not start with a digit
-    r = page_action(CLICK_JS, rid=rid, scripted=scripted, **values)
+    c = cdp()
+    if c:
+        try:
+            c.watch()
+        except (OSError, CDPError):
+            c = None
+    frames = [frame]
+    if c and values.get("text") is not None and css is None:
+        try:
+            frames = list(range(len(c.frames(fresh=True))))
+        except (OSError, CDPError):
+            pass
+    for frame in frames:
+        r = page_action(CLICK_JS, frame=frame, rid=rid, scripted=scripted, **values)
+        if r.get("ok") or "nothing visible shows" not in str(r.get("error", "")):
+            break
+    if r.get("ok") and frame:
+        r["frame"] = frame
     if r.get("ok") and not r.get("scripted"):
-        send(f":click-element css [data-qbctl-click={rid}]")
+        if c:
+            r |= cdp_click(c, frame, f'[data-qbctl-click="{rid}"]')
+        else:
+            send(f":click-element css [data-qbctl-click={rid}]")
+    if r.get("ok") and c and "dialog" not in r:
+        r["started"] = c.started()
     return r
+
+
+def settle(r: dict) -> dict:
+    """Report what a click (over CDP) started, and wait for a page it loads."""
+    started = r.pop("started", "")
+    if started == "dialog" or "dialog" in r:
+        return r | {"dialog": DIALOG_NOTE}
+    if started == "nav":
+        wait_loaded()
+    elif started == "window":
+        time.sleep(0.5)
+        r["new_tab"] = True
+    url = page_url(timeout=3, soft=True) if started in ("nav", "window") else None
+    if url is None and started in ("nav", "window"):
+        return r | {"dialog": DIALOG_NOTE}
+    if url is None:
+        try:
+            url = cdp().frames(fresh=True)[0]["url"]
+        except (OSError, CDPError, AttributeError):
+            url = page_url(timeout=3, soft=True)
+    return r | {"url": url}
 
 
 def click_ref(css: str) -> dict:
     """Click a field's option or toggle (fill-form): guarded like any click."""
     r = click({"css": css, "text": None, "role": None, "exact": False, "nth": 1, "confirm": False})
+    if r.pop("started", "") == "dialog":
+        r["dialog"] = DIALOG_NOTE
     time.sleep(0.3)
     return r
 
@@ -924,19 +1416,37 @@ UPLOAD_MAX = 10 * 1024 * 1024  # bytes in total: the files travel into the page 
 
 
 def upload(css: str, paths: list[str]) -> dict:
-    import base64
     import mimetypes
+    frame, css = split_ref(css)
+    for p in paths:
+        if not Path(p).expanduser().is_file():
+            return {"ok": False, "error": f"no such file: {Path(p).expanduser()}"}
+    c = cdp()
+    if c:  # set the field's files natively (trusted events, no size limit); a drop zone falls through
+        rid = "q" + uuid.uuid4().hex[:12]
+        r = page_action(UPLOAD_FIND_JS, frame=frame, css=css, rid=rid, count=len(paths))
+        if not r.get("ok") or r.get("input"):
+            if not r.get("ok"):
+                return r
+            try:
+                oid = cdp_object(c, frame, f'[data-qbctl-file="{rid}"]')
+                c.call("DOM.setFileInputFiles", {"objectId": oid,
+                                                 "files": [str(Path(p).expanduser().resolve()) for p in paths]}, 10)
+            except (socket.timeout, TimeoutError):
+                return {"ok": True, "dialog": DIALOG_NOTE}
+            except (CDPError, OSError) as e:
+                return {"ok": False, "error": f"CDP upload: {e}"}
+            time.sleep(1.5)
+            return page_action(UPLOAD_CHECK_JS, frame=frame, rid=rid) | {"via": "file field (CDP)"}
     files, total = [], 0
     for p in paths:
         f = Path(p).expanduser()
-        if not f.is_file():
-            return {"ok": False, "error": f"no such file: {f}"}
         total += f.stat().st_size
         if total > UPLOAD_MAX:
             return {"ok": False, "error": f"files over {UPLOAD_MAX // 1048576} MB in total; upload larger ones by hand"}
         files.append({"name": f.name, "type": mimetypes.guess_type(f.name)[0] or "application/octet-stream",
                       "b64": base64.b64encode(f.read_bytes()).decode()})
-    return page_action(UPLOAD_JS, timeout=30, css=css, files=files)
+    return page_action(UPLOAD_JS, timeout=30, frame=frame, css=css, files=files)
 
 
 # ---------- commands ----------
@@ -980,21 +1490,22 @@ def cmd_links(a):
 
 
 def cmd_js(a):
-    done(js(a.expr, body=a.body, timeout=a.timeout, guard=GUARD, check=True), pretty=True)
+    done(js(a.expr, body=a.body, timeout=a.timeout, guard=GUARD, check=True, frame=a.frame, main=a.main), pretty=True)
 
 
 def cmd_click(a):
     values = click_values(a)
-    before = page_url()
+    before = None if cdp() else page_url()  # over CDP the browser says what the click started
     r = click(values, scripted=a.js)
     if not r.get("ok"):
         done(r)
-    done(after_action(r, before))
+    done(settle(r) if "started" in r or before is None else after_action(r, before))
 
 
 def cmd_select(a):
     before = page_url()
-    r = page_action(SELECT_JS, timeout=15, css=a.selector, option=a.option, byvalue=a.value, confirm=a.confirm)
+    frame, css = split_ref(a.selector)
+    r = page_action(SELECT_JS, timeout=15, frame=frame, css=css, option=a.option, byvalue=a.value, confirm=a.confirm)
     done(after_action(r, before, wait=0.5) if r.get("ok") else r)
 
 
@@ -1002,8 +1513,43 @@ def cmd_upload(a):
     done(upload(a.selector, a.files))
 
 
+AD_FRAME = re.compile(r"recaptcha|hcaptcha|googletagmanager|doubleclick|googlesyndication|youtube\.com/embed|js\.stripe\.com", re.I)
+
+
+def form_snapshot() -> dict:
+    """The page's form; in an agent browser with CDP, its frames' fields too, with refs
+    'frameN:CSS' that every command takes."""
+    snap = page_action(FORM_JS, timeout=15)
+    c = cdp()
+    if not c or not snap.get("ok"):
+        return snap
+    try:
+        frames = c.frames(fresh=True)
+    except (OSError, CDPError):
+        return snap
+    for i, fr in enumerate(frames[1:], start=1):
+        if AD_FRAME.search(fr["url"]) or not fr["url"].startswith(("http", "file")):
+            continue
+        s = page_action(FORM_JS, timeout=15, frame=i)
+        if not s.get("ok"):
+            continue
+        pre = lambda r: f"frame{i}:{r}"
+        for f in s["fields"]:
+            f["ref"], f["frame"] = pre(f["ref"]), fr["url"]
+            for o in f.get("options") or []:
+                if isinstance(o, dict) and "ref" in o:
+                    o["ref"] = pre(o["ref"])
+        for b in s["buttons"]:
+            b["ref"], b["frame"] = pre(b["ref"]), fr["url"]
+        snap["fields"] += s["fields"]
+        snap["buttons"] += s["buttons"]
+    snap.pop("frames", None)  # their fields are in the list now
+    snap.pop("frames_hint", None)
+    return snap
+
+
 def cmd_form(a):
-    done(page_action(FORM_JS, timeout=15), pretty=True)
+    done(form_snapshot(), pretty=True)
 
 
 def find_field(fields: list[dict], key: str) -> dict | str:
@@ -1019,12 +1565,14 @@ def find_field(fields: list[dict], key: str) -> dict | str:
         if len(hits) == 1:
             return hits[0]
         if len(hits) > 1:
-            return f"{key!r} matches {len(hits)} fields: " + "; ".join(repr(f['label'][:50]) for f in hits[:6])
+            return (f"{key!r} matches {len(hits)} fields (use a ref as the key): "
+                    + "; ".join(f"{f['label'][:50]!r} = {f['ref']}" for f in hits[:6]))
     return f"no field labelled {key!r}"
 
 
 def fill_field(f: dict, value) -> dict:
     kind, ref = f["kind"], f["ref"]
+    frame, css = split_ref(ref)
     if kind in ("radio", "choice"):
         want = str(value).strip().casefold()
         opts = f.get("options") or []
@@ -1038,9 +1586,9 @@ def fill_field(f: dict, value) -> dict:
         return r | ({"chosen": o["label"]} if r.get("ok") else {})
     if kind in ("select", "combobox"):
         if f.get("typed"):  # a searchable dropdown: type to filter its options first (no blur: it would close)
-            page_action(FILL_JS, css=ref, value=str(value), blur=False)
+            page_action(FILL_JS, frame=frame, css=css, value=str(value), blur=False)
             time.sleep(0.5)
-        return page_action(SELECT_JS, timeout=15, css=ref, option=str(value), byvalue=False)
+        return page_action(SELECT_JS, timeout=15, frame=frame, css=css, option=str(value), byvalue=False)
     if kind in ("checkbox", "switch"):
         if not isinstance(value, bool):
             return {"ok": False, "error": f"a {kind} takes true or false"}
@@ -1053,7 +1601,7 @@ def fill_field(f: dict, value) -> dict:
         return {"ok": False, "error": f"a {kind} field takes text"}
     if isinstance(value, bool):
         return {"ok": False, "error": f"a {kind} field takes text, not true/false"}
-    return page_action(FILL_JS, css=ref, value=str(value))
+    return page_action(FILL_JS, frame=frame, css=css, value=str(value))
 
 
 def cmd_fill_form(a):
@@ -1067,7 +1615,7 @@ def cmd_fill_form(a):
     if not isinstance(wanted, dict):
         sys.exit('qbctl fill-form: JSON must be an object: {"label or ref": value, ...}')
     def snapshot():
-        s = page_action(FORM_JS, timeout=15)
+        s = form_snapshot()
         if not s.get("ok"):
             done(s)
         return s
@@ -1093,7 +1641,8 @@ def cmd_fill_form(a):
 
 
 def cmd_fill(a):
-    done(page_action(FILL_JS, css=a.selector, value=a.text))
+    frame, css = split_ref(a.selector)
+    done(page_action(FILL_JS, frame=frame, css=css, value=a.text))
 
 
 PARTIAL = (".part", ".crdownload", ".download", ".partial", ".tmp")
@@ -1197,7 +1746,9 @@ TAB_KEY = re.compile(r"<(?:[a-z]+-)*tab>", re.I)
 # What Enter or Space would do in the focused element: a reason to refuse, or null.
 KEY_JS = FINDER + r"""
 if (allowed(false)) return null;
-const e = document.activeElement, ENTER = __ENTER__, SPACE = __SPACE__, MOD = __MOD__;
+let e = document.activeElement;
+while (e && e.shadowRoot && e.shadowRoot.activeElement) e = e.shadowRoot.activeElement;  // into web components
+const ENTER = __ENTER__, SPACE = __SPACE__, MOD = __MOD__;
 if (!e || e === document.body || e === document.documentElement) return null;
 const btn = e.closest(CLICKY);
 if (btn && !e.matches('input:not([type=submit]):not([type=button]):not([type=image]), textarea') && risky(btn))
@@ -1247,9 +1798,9 @@ def cmd_key(a):
     done({"ok": True})
 
 
-WAIT_JS = r"""
+WAIT_JS = DEEP_JS + r"""
 const css = __CSS__, text = __TEXT__;
-if (css !== null) { const e = document.querySelector(css); if (!e || !e.getClientRects().length) return false; }
+if (css !== null) { const e = deepQuery(css); if (!e || !e.getClientRects().length) return false; }
 if (text !== null && !(document.body?.innerText || '').toLowerCase().includes(text.toLowerCase())) return false;
 return true;
 """
@@ -1397,6 +1948,8 @@ def main():
     s = command("read", cmd_read); s.add_argument("--html", action="store_true"); s.add_argument("--max", type=int, default=20000)
     s = command("links", cmd_links); s.add_argument("--max", type=int, default=100)
     s = command("js", cmd_js); s.add_argument("expr"); s.add_argument("--body", action="store_true")
+    s.add_argument("--frame", type=int, default=0, help="run in frame N (0 = the page; agent browsers)")
+    s.add_argument("--main", action="store_true", help="run in the page's own JS world (sees its globals; agent browsers)")
     s.add_argument("--timeout", type=float, default=10)
     s = command("click", cmd_click); s.add_argument("selector", nargs="?")
     s.add_argument("--text"); s.add_argument("--role"); s.add_argument("--exact", action="store_true")

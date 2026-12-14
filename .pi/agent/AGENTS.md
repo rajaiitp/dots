@@ -79,8 +79,10 @@ In every session where you talk with Raja directly:
   errors) and the buttons. `qbctl fill-form '{"Label": value}'` fills by label
   (text, choices, dropdowns, checkboxes, files), and `qbctl upload CSS FILE`
   attaches files. Run `form` again afterwards to check values and errors.
-  Fields inside frames aren't listed: open the frame's `src` (in `form`'s
-  "frames") and fill there. `qbctl js` sees the DOM, not the page's JS globals.
+  In the agent browser, `form` also lists fields inside frames, with refs like
+  `frame1:#email` that the other commands take. If two fields share a label,
+  use their refs. `qbctl js` sees the DOM, not the page's JS globals; add
+  `--main` for those (`window.__NEXT_DATA__`) and `--frame N` for a frame.
 - The submit guard refuses (exit code 4) clicks, choices and keys that submit,
   apply, pay, send or delete. Ask Raja before rerunning with `--confirm`. For
   a run he approved on one site (say, many report downloads), set
