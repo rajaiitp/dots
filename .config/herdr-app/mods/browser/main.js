@@ -13,12 +13,19 @@
 //
 // It also hands Herdr's theme (light/dark and colours) to the helper, which
 // makes qutebrowser follow it (~/.config/qutebrowser/herdr_theme.py).
+//
+// An "Agent browser" tab (props {agent: true}, or that tab name) is the same
+// placeholder for the agents' own qutebrowser (qbctl --profile agent): the helper
+// covers it with that browser's window instead, never with Raja's. qbctl opens
+// one in the space of the agent that starts browsing; + menu → Agent browser,
+// or `herdr-browser agent`, opens one by hand.
 
 import { View, div } from "gpui-kit";
 import { v_flex } from "gpui-base";
-import { theme, settings, panes, spaces, exec, home, notify, readTextFile, writeTextFile } from "herdr";
+import { theme, settings, panes, spaces, props, exec, home, notify, readTextFile, writeTextFile } from "herdr";
 
 const MARK = "#fe01fd";
+const AGENT_NAME = "Agent browser";  // keep in sync with herdr-browser and tabs-raja
 const HELPER = `${home()}/.local/bin/herdr-browser`;
 // What `herdr-browser report` writes, one file per Browser tab; written directly
 // here when it exists (no process to start).
@@ -53,14 +60,22 @@ export default class Browser extends View {
       .catch(() => { this.themeSent = null; });
   }
 
+  // An Agent browser tab: opened with props {agent: true}, or named so (props may not survive a restart).
+  isAgent() {
+    if (props()?.agent === true) return true;
+    const tab = spaces().flatMap((s) => s.tabs).find((t) => t.id === this.tab);
+    return tab?.name === AGENT_NAME;
+  }
+
   report(force = false) {
     if (!this.tab || !this.size) return;
-    const key = `${this.tab} ${Math.round(this.size.width)} ${Math.round(this.size.height)}`;
+    const kind = this.agent ? "agent" : "browser";
+    const key = `${this.tab} ${Math.round(this.size.width)} ${Math.round(this.size.height)} ${kind}`;
     if (key === this.reported && !force) return;
     this.reported = key;
-    const text = JSON.stringify({ tab: this.tab, w: this.size.width, h: this.size.height, at: Date.now() / 1000 });
+    const text = JSON.stringify({ tab: this.tab, w: this.size.width, h: this.size.height, kind, at: Date.now() / 1000 });
     const viaHelper = () =>
-      exec(HELPER, ["report", this.tab, String(this.size.width), String(this.size.height)], { timeout: 5000 })
+      exec(HELPER, ["report", this.tab, String(this.size.width), String(this.size.height), kind], { timeout: 5000 })
         .catch((e) => notify({ title: "Browser", body: `herdr-browser failed: ${e?.message ?? e}`, level: "error" }));
     // writeTextFile replaces the file only if it still holds what was just read.
     const file = `${REPORTS}/${this.tab}.json`;
@@ -75,6 +90,11 @@ export default class Browser extends View {
     const me = panes().find((p) => p.mod === "browser" && p.focused) ?? panes().find((p) => p.mod === "browser");
     if (me && me.tab !== this.tab) {
       this.tab = me.tab;
+      this.report();
+    }
+    const agent = this.isAgent();
+    if (agent !== this.agent) {
+      this.agent = agent;
       this.report();
     }
     // The browser normally covers this tab within a few frames; only say
@@ -93,8 +113,12 @@ export default class Browser extends View {
       })
       .child(div().absolute().top(0).left(0).w(4).h(4).bg(MARK))
       .child(div().absolute().bottom(0).right(0).w(4).h(4).bg(MARK))
-      .when(this.hint, (el) => el
+      .when(this.hint && !this.agent, (el) => el
         .child(div().text_color(t.dim).text_size(12).child("Opening qutebrowser…"))
-        .child(div().text_color(t.dim).text_size(11).child("If it doesn't appear: systemctl --user status herdr-browser")));
+        .child(div().text_color(t.dim).text_size(11).child("If it doesn't appear: systemctl --user status herdr-browser")))
+      .when(this.hint && this.agent, (el) => el
+        .child(div().text_color(t.foreground).text_size(13).child("Agent browser"))
+        .child(div().text_color(t.dim).text_size(12).child("The agents' own browser (qbctl --profile agent) shows here while it runs."))
+        .child(div().text_color(t.dim).text_size(11).child("Not running now. Separate logins from yours.")));
   }
 }

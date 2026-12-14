@@ -69,12 +69,19 @@ In every session where you talk with Raja directly:
 
 - Drive a browser with `qbctl` (see `qbctl --help`). Use the agent browser,
   `qbctl --profile agent`. It's a separate qutebrowser with its own logins,
-  hidden on the workspace special:qbctl, and it never touches Raja's windows.
-  Use Raja's own browser (no `--profile`) only for a site that needs his
-  login, and only when he agrees.
+  and it never touches Raja's windows. It shows in an "Agent browser" tab
+  that qbctl opens in your Herdr space without switching to it, so Raja can
+  watch. Use Raja's own browser (no `--profile`) only for a site that needs
+  his login, and only when he agrees.
+- For forms: `qbctl form` lists every field (label, value, required, options,
+  errors) and the buttons. `qbctl fill-form '{"Label": value}'` fills by label
+  (text, choices, dropdowns, checkboxes, files), and `qbctl upload CSS FILE`
+  attaches files. Run `form` again afterwards to check values and errors.
+- The submit guard refuses (exit code 4) clicks and keys that submit, apply,
+  pay, send or delete. Ask Raja before rerunning with `--confirm`. Never get
+  round it with `qbctl js` or `qbctl cmd`.
 - The Browser Agent MCP tools work only in a Chrome or Firefox tab Raja hands
-  over. They suit forms and guarded submits, but can't run JavaScript or see
-  downloads.
+  over. They can't run JavaScript or see downloads.
 - Before any bulk download, read the site's terms of use. If they restrict
   downloading or storing data, ask Raja. Use the site's own controls; call its
   data endpoints directly only if Raja approves.

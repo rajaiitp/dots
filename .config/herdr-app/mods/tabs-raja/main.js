@@ -7,13 +7,28 @@ import { spaces, panes, run, openOverlay, theme, window, shared, layout, setting
 // keys.json sends "tabs-raja:browser" here; the + menu does the same.
 // Each space has its own Browser tab (its own qutebrowser window): show this
 // space's, or make one here. Never switches to another space.
+// An "Agent browser" tab uses the same mod but shows the agents' browser
+// (qbctl --profile agent); keep the name in sync with mods/browser and herdr-browser.
+const AGENT_NAME = "Agent browser";
+
 export function openBrowserTab() {
   const space = spaces().find((s) => s.active);
-  const mine = panes().find((p) => p.mod === "browser" && space?.tabs.some((t) => t.id === p.tab));
+  const mine = panes().find((p) => p.mod === "browser" && space?.tabs.some((t) => t.id === p.tab && t.name !== AGENT_NAME));
   if (mine) {
     run("tab.select", { id: mine.tab });
   } else {
     run("tab.new", { name: "Browser", mod: "browser", space: space?.id });
+  }
+}
+
+// This space's Agent browser tab, or a new one here ("tabs-raja.agent-browser", + menu).
+export function openAgentBrowserTab() {
+  const space = spaces().find((s) => s.active);
+  const mine = space?.tabs.find((t) => t.name === AGENT_NAME);
+  if (mine) {
+    run("tab.select", { id: mine.id });
+  } else {
+    run("tab.new", { name: AGENT_NAME, mod: "browser", props: { agent: true }, space: space?.id });
   }
 }
 
@@ -48,6 +63,7 @@ export default class Tabs extends View {
       for (;;) {
         const command = await nextCommand();
         if (command === "browser") openBrowserTab();
+        if (command === "agent-browser") openAgentBrowserTab();
       }
     });
     this.pressed = null;

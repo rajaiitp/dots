@@ -9,8 +9,11 @@ Which browser:
   (default)          Raja's own qutebrowser: his logins, the Herdr Browser tab.
   --profile NAME     a separate qutebrowser for agents (or env QBCTL_PROFILE=NAME):
                      its own cookies and logins (none at first), data in
-                     ~/.local/share/qbctl/NAME, its window on the hidden workspace
-                     special:qbctl. It never touches Raja's windows or tabs.
+                     ~/.local/share/qbctl/NAME. It never touches Raja's windows or tabs.
+                     "agent" shows in Herdr's "Agent browser" tab, which qbctl opens (without
+                     switching to it) in the calling agent's Herdr space when it starts the
+                     browser or opens a page (QBCTL_HERDR_TAB=0: don't); otherwise it waits
+                     on the hidden workspace special:qbctl.
 
   qbctl open URL [-t]          open URL (in a new tab with -t), wait for it to load
   qbctl read [--html] [--max N]
@@ -22,28 +25,48 @@ Which browser:
   qbctl click 'CSS' [--nth N]  click the element matching the selector (the first, or the Nth)
   qbctl click --text 'TEXT' [--role ROLE] [--exact] [--nth N] ['CSS']
                                click the visible element showing TEXT: exact matches before partial
-                               ones, the innermost element; ROLE or CSS narrows the search
+                               ones, the innermost element; ROLE or CSS narrows the search.
+                               --confirm: Raja agreed to a guarded action (see Submit guard)
   qbctl select 'CSS' 'OPTION' [--value]
                                choose OPTION (by its text, or its value) in a <select> or a custom
                                dropdown: opens it and picks in one call (menus close between calls)
   qbctl fill 'CSS' 'TEXT'      set a field's value (fires input/change)
+  qbctl upload 'CSS' FILE...   attach local file(s) to a file field, or the field near CSS (an
+                               "Upload" button, a drop zone); works in hidden windows, no picker
+  qbctl form                   the page's form: every field with a ref, label, kind, value, required,
+                               options and errors, plus its buttons (guarded ones marked)
+  qbctl fill-form 'JSON' | --file F
+                               fill fields by label or ref: {"Email": "a@b.c", "Need a visa?": "Yes",
+                               "Resume": "~/cv.pdf", "I agree": true}; text, choices, dropdowns,
+                               checkboxes and files. Never submits
   qbctl download --dir DIR [--name NAME] (--click CSS | --text TEXT [--role R] | --url URL)
                                do the action, wait until the download has finished, and move the file
                                to DIR under a name that never overwrites; prints its path
-  qbctl key 'KEYS'             press keys in the page, qutebrowser syntax: 'hello', '<Return>'
+  qbctl key 'KEYS' [--confirm] press keys in the page, qutebrowser syntax: 'hello', '<Return>'
   qbctl wait [--timeout S]     wait until the page has finished loading
   qbctl shot [FILE]            screenshot of the visible part of the page (PNG)
   qbctl tabs [--all]           the open tabs, with the current one marked
   qbctl tab N                  switch to tab N (1-based)
   qbctl cmd ':command' ...     run any qutebrowser command(s)
-  qbctl show                   show or hide an agent profile's window (to watch it, or to log in)
+  qbctl show [--overlay]       bring an agent profile's window forward (to watch it, or to log in):
+                               its Herdr Agent browser tab; --overlay (or no Herdr): toggle special:qbctl
   qbctl quit                   close an agent profile's browser (frees its memory)
 
 URL guard: --expect-url PREFIX (or env QBCTL_EXPECT_URL) makes every command that reads or
 acts on a page refuse, with exit code 3, unless the current tab's URL starts with PREFIX.
-For js, links, click, select, fill and download the check runs in the same step as the action.
+For js, links, click, select, fill, upload, form and download the check runs in the same step
+as the action.
 
-Output is JSON. Exit codes: 0 done, 1 failed (the JSON says why), 3 refused by the URL guard.
+Submit guard: click and download --click/--text refuse (exit code 4) an element that looks like
+submit, apply, send, pay, buy, order, confirm, delete, remove, sign up, register, subscribe,
+book, transfer, donate, publish or post, and any button that submits a form with 3+ fields or
+a text area, file or password field (a one-box search is fine); key refuses Enter in a form
+field and Enter/Space on such a button. Ask Raja first, then rerun with --confirm.
+fill-form only fills fields and picks options; it never presses a button.
+(js and cmd are not guarded: never use them to get round it.)
+
+Output is JSON. Exit codes: 0 done, 1 failed (the JSON says why), 3 refused by the URL guard,
+4 refused by the submit guard.
 
 Everything that changes a page does so in a real browser; in the default one that is Raja's
 own, logged-in browser. Treat it like your own hands on the keyboard.
@@ -161,6 +184,34 @@ def running() -> bool:
     return qb_pid() is not None and bool(sockets())
 
 
+def caller_space() -> str | None:
+    """The Herdr space of the terminal this runs in (hc's herdr.space label), if any."""
+    tid = os.environ.get("HC_TERMINAL_ID")
+    if not tid or not shutil.which("hc"):
+        return None
+    try:
+        r = subprocess.run(["hc", "get", tid], capture_output=True, text=True, timeout=3)
+        return (json.loads(r.stdout).get("labels") or {}).get("herdr.space") or None
+    except (OSError, ValueError, subprocess.TimeoutExpired):
+        return None
+
+
+def herdr_agent_tab(focus: bool) -> bool:
+    """The agent browser's Herdr tab (herdr-browser agent): made in the caller's space if
+    missing; focus also switches to it (then the current space will do). True if done."""
+    if B.name != "agent" or os.environ.get("QBCTL_HERDR_TAB") == "0":
+        return False
+    helper = shutil.which("herdr-browser") or str(HOME / ".local/bin/herdr-browser")
+    space = caller_space()
+    if not os.access(helper, os.X_OK) or (space is None and not focus):
+        return False  # unknown space: don't put a tab wherever Raja happens to be
+    args = [helper, "agent"] + (["--space", space] if space else []) + ([] if focus else ["--no-focus"])
+    try:
+        return subprocess.run(args, capture_output=True, text=True, timeout=15).returncode == 0
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+
+
 def ensure_running(timeout: float = 25) -> None:
     if running():
         return
@@ -175,6 +226,7 @@ def ensure_running(timeout: float = 25) -> None:
     while time.time() < end:
         if running():
             time.sleep(1.5)  # let the first window come up
+            herdr_agent_tab(focus=False)
             return
         time.sleep(0.2)
     sys.exit("qbctl: qutebrowser did not start")
@@ -329,12 +381,16 @@ def wait_loaded(timeout: float = 20) -> bool:
 # ---------- output and the URL guard ----------
 
 def done(result: dict, pretty: bool = False) -> None:
-    """Print a result and exit: 3 if the URL guard refused, 1 if it failed, else 0."""
+    """Print a result and exit: 3 if the URL guard refused, 4 if the submit guard did,
+    1 if it failed, else 0."""
     if result.get("guard"):
         result = {"ok": False, "guard": True, "url": result.get("url", ""),
                   "error": f"refused: the current page is {result.get('url', '')!r}, not under {GUARD!r}"}
         print(json.dumps(result, ensure_ascii=False))
         sys.exit(3)
+    if result.get("submit_guard"):
+        print(json.dumps(result, ensure_ascii=False))
+        sys.exit(4)
     print(json.dumps(result, ensure_ascii=False, indent=1 if pretty else None))
     sys.exit(0 if result.get("ok", True) else 1)
 
@@ -363,6 +419,22 @@ const CLICKABLE = 'a,button,input[type=submit],input[type=button],input[type=res
 const IMPLICIT = { button: 'button,input[type=submit],input[type=button],input[type=reset]', link: 'a[href]',
   option: 'option', checkbox: 'input[type=checkbox]', radio: 'input[type=radio]', combobox: 'select' };
 const innermost = (els) => els.filter((el) => !els.some((o) => o !== el && el.contains(o)));
+// The submit guard: actions that send, pay, commit or destroy something need Raja's OK (--confirm).
+const RISKY = /\b(submit|apply|send|pay|payment|purchase|buy|order|checkout|check out|confirm|delete|remove|destroy|sign ?up|register|create account|subscribe|book|transfer|donate|publish|post)\b/i;
+// Also any submit button (a <button> in a form is one unless type=button) of a form with some
+// weight: 3+ fields, or a text area, file or password. A one-box search form is not guarded.
+const submits = (b) => !!b.form && (b.matches('input[type=submit], input[type=image]')
+  || (b.tagName === 'BUTTON' && (b.getAttribute('type') || 'submit').toLowerCase() === 'submit'));
+const weighty = (f) => !!f.querySelector('textarea, input[type=file], input[type=password]')
+  || f.querySelectorAll('input:not([type=hidden]):not([type=submit]):not([type=button]):not([type=image]), select').length >= 3;
+const risky = (el) => {
+  const b = el.closest('button, a, input[type=submit], input[type=button], [role=button]') || el;
+  return [el, b].some((x) => RISKY.test([label(x), x.value || '', x.getAttribute('aria-label') || '', x.title || ''].join(' ')))
+    || (submits(b) && weighty(b.form));
+};
+const refuse = (el) => ({ ok: false, submit_guard: true, text: label(el).slice(0, 80),
+  error: 'refused by the submit guard: "' + label(el).slice(0, 60) + '" looks like a submit, pay, send or delete action'
+    + ' (or submits a form). Ask Raja; rerun with --confirm once he agrees.' });
 function byText(text, within, role, exact) {
   const want = norm(text).toLowerCase();
   const sel = within || (role ? '[role="' + role + '"]' + (IMPLICIT[role] ? ',' + IMPLICIT[role] : '') : CLICKABLE);
@@ -390,6 +462,7 @@ function target(css, text, role, exact, nth) {
 
 CLICK_JS = FINDER + r"""
 const [el, matches] = target(__CSS__, __TEXT__, __ROLE__, __EXACT__, __NTH__);
+if (!__CONFIRM__ && risky(el)) return refuse(el);
 el.scrollIntoView({ block: 'center' });
 setTimeout(() => el.click(), 0);  // after the result is stored, in case the click navigates
 return { ok: true, tag: el.tagName.toLowerCase(), text: label(el).slice(0, 120), matches };
@@ -460,6 +533,171 @@ return { ok: true, tag: el.tagName.toLowerCase(), name: el.name || el.id || '', 
 """
 
 
+UPLOAD_JS = r"""
+const norm = (s) => (s || '').replace(/\s+/g, ' ').trim();
+const el = document.querySelector(__CSS__);
+if (!el) throw new Error('no element matches ' + __CSS__);
+// The file field itself, the one inside the element, or the one beside it (an "Upload" button's):
+// never further up than the rest of the form (any other field ends the search).
+const OTHER = 'input:not([type=hidden]):not([type=file]), textarea, select, [role=combobox]';
+const inside = el.matches('input[type=file]') ? [el] : [...el.querySelectorAll('input[type=file]')];
+if (inside.length > 1) throw new Error(inside.length + ' file fields inside ' + __CSS__ + '; point at one');
+let inp = inside[0] || null;
+for (let p = el.parentElement, i = 0; !inp && p && p !== document.body && i < 4; p = p.parentElement, i++) {
+  if (p.querySelector(OTHER)) break;
+  const near = p.querySelectorAll('input[type=file]');
+  if (near.length > 1) break;
+  inp = near[0] || null;
+}
+const files = __FILES__.map((f) => new File([Uint8Array.from(atob(f.b64), (c) => c.charCodeAt(0))], f.name,
+                                             { type: f.type, lastModified: Date.now() }));
+const dt = new DataTransfer();
+files.forEach((f) => dt.items.add(f));
+if (inp) {
+  if (files.length > 1 && !inp.multiple) throw new Error('this file field takes one file');
+  inp.files = dt.files;
+  inp.dispatchEvent(new Event('input', { bubbles: true }));
+  inp.dispatchEvent(new Event('change', { bubbles: true }));
+} else {  // no file field: drop the files on the element (a drop zone)
+  for (const type of ['dragenter', 'dragover', 'drop'])
+    el.dispatchEvent(new DragEvent(type, { bubbles: true, cancelable: true, dataTransfer: dt }));
+}
+await new Promise((r) => setTimeout(r, 1500));
+let box = inp || el;  // what the page now shows around the field
+for (let i = 0; i < 4 && box.parentElement && box.parentElement !== document.body && !box.parentElement.querySelector(OTHER); i++)
+  box = box.parentElement;
+return { ok: true, via: inp ? 'file field' : 'drop', files: inp ? [...inp.files].map((f) => f.name + ' (' + f.size + ' B)')
+         : files.map((f) => f.name), shows: norm(box.innerText).slice(0, 160) };
+"""
+
+# The page's form fields, each with a ref (a CSS selector) that later commands can use.
+FORM_JS = FINDER + r"""
+const cssId = (id) => /^[A-Za-z_][\w-]*$/.test(id) ? '#' + id : '[id="' + id.replace(/"/g, '\\"') + '"]';
+for (const old of document.querySelectorAll('[data-qbctl-ref]')) old.removeAttribute('data-qbctl-ref');
+let n = 0;
+const ref = (el) => {
+  if (el.id && document.querySelectorAll(cssId(el.id)).length === 1) return cssId(el.id);
+  const r = 'q' + (++n);
+  el.setAttribute('data-qbctl-ref', r);
+  return '[data-qbctl-ref="' + r + '"]';
+};
+// A field's label: [text, element]. Its own <label>, aria, else the nearest text before it
+// within the field's own area: earlier siblings closest first (controls skipped; a real label or
+// heading beats nearer plain text such as a description), then the parent's, up to the area's
+// edge. A sibling holding another field ends the search there.
+const IS_CONTROL = 'input:not([type=hidden]), textarea, select, button, [role=button], [role=combobox], [role=radio], [role=checkbox]';
+const LABELISH = 'label, legend, h1, h2, h3, h4, h5, h6, [role=heading], [class*=label i], [class*=heading i]';
+const SKIP = 'script, style, template, nav, header, footer, [role=navigation], [role=tablist]';
+const FIELDS = 'input:not([type=hidden]), textarea, select, [role=combobox], [contenteditable=true]';
+// The field's own area: up from it while no other field is inside (a hidden one beside it, like
+// the checkbox behind a Yes/No pair, doesn't count; a file field always does).
+function ownBox(el) {
+  let b = el;
+  for (let i = 0; i < 6 && b.parentElement && b.parentElement !== document.body; i++) {
+    const others = [...b.parentElement.querySelectorAll(FIELDS)].filter((c) => c !== el && !(el.name && c.name === el.name)
+      && !(c.parentElement === el.parentElement && !shown(c)) && (shown(c) || c.type === 'file'));
+    if (others.length) break;
+    b = b.parentElement;
+  }
+  return b;
+}
+const regionText = (box) => {  // visible text in it, controls left out
+  const w = document.createTreeWalker(box, NodeFilter.SHOW_TEXT), out = [];
+  for (let n = w.nextNode(); n; n = w.nextNode())
+    if (n.parentElement && norm(n.nodeValue) && shown(n.parentElement) && !n.parentElement.closest(IS_CONTROL)) out.push(norm(n.nodeValue));
+  return out.join(' ').slice(0, 120);
+};
+function labelFor(el) {
+  if (el.tagName === 'FIELDSET') { const lg = el.querySelector('legend'); if (lg && norm(lg.innerText)) return [norm(lg.innerText), lg]; }
+  if (el.labels && el.labels.length && norm(el.labels[0].innerText)) return [norm([...el.labels].map((l) => l.innerText).join(' ')), el.labels[0]];
+  if (el.getAttribute('aria-label')) return [norm(el.getAttribute('aria-label')), null];
+  const by = (el.getAttribute('aria-labelledby') || '').split(/\s+/).map((i) => i && document.getElementById(i)).filter(Boolean);
+  if (by.length && norm(by.map((l) => l.innerText).join(' '))) return [norm(by.map((l) => l.innerText).join(' ')), by[0]];
+  const top = ownBox(el);
+  for (let node = el; node && node !== document.body; node = node.parentElement) {
+    let plain = null, stop = false;
+    for (let s = node.previousElementSibling; s; s = s.previousElementSibling) {
+      if (s.matches(IS_CONTROL) || s.matches(SKIP) || !shown(s)) continue;
+      if (s.querySelector(IS_CONTROL)) { stop = true; break; }
+      if (!norm(s.innerText)) continue;
+      const l = s.matches(LABELISH) ? s : s.querySelector(LABELISH);
+      if (l && norm(l.innerText)) return [norm(l.innerText), l];
+      plain = plain || s;
+    }
+    if (plain) return [norm(plain.innerText), plain];
+    if (stop || node === top) break;
+  }
+  const hint = norm(el.placeholder || el.title || '');
+  return [hint || regionText(top) || norm(el.name || ''), null];
+}
+const labelOf = (el) => labelFor(el)[0];
+const starred = (x) => !!x && (/\*\s*$/.test(norm(x.innerText)) || /required/i.test(String(x.className || ''))
+  || ['::after', '::before'].some((p) => (getComputedStyle(x, p).content || '').includes('*')));
+const required = (el) => !!el.required || el.getAttribute('aria-required') === 'true' || starred(labelFor(el)[1]);
+// Its error message: one it points to (aria), one in its box, or the browser's own once touched.
+const ERR = '[role=alert], [class*=error i], [class*=invalid i], [class~=err], [id*=error i], [id$=-err]';
+const errorOf = (el) => {
+  const ids = [el.getAttribute('aria-errormessage'), ...(el.getAttribute('aria-describedby') || '').split(/\s+/)].filter(Boolean);
+  for (const id of ids) {
+    const x = document.getElementById(id);
+    if (x && norm(x.innerText) && (x.matches(ERR) || el.getAttribute('aria-invalid') === 'true')) return norm(x.innerText).slice(0, 200);
+  }
+  const e = [...ownBox(el).querySelectorAll(ERR)].find((x) => norm(x.innerText) && x !== el && !x.contains(el));
+  if (e) return norm(e.innerText).slice(0, 200);
+  let touched = false;
+  try { touched = el.matches(':user-invalid'); } catch (_) { /* older engine */ }
+  if (touched && el.validationMessage) return el.validationMessage;
+  return el.getAttribute('aria-invalid') === 'true' ? 'invalid' : '';
+};
+const fields = [], seen = new Set();
+for (const el of document.querySelectorAll('input, textarea, select, [role=combobox], [contenteditable=true]')) {
+  if (seen.has(el)) continue;
+  const type = (el.getAttribute('type') || (el.tagName === 'INPUT' ? 'text' : el.tagName)).toLowerCase();
+  if (['hidden', 'submit', 'button', 'reset', 'image'].includes(type)) continue;
+  if (type !== 'file' && !shown(el)) continue;  // file fields are often hidden behind a button
+  if (el.name === 'g-recaptcha-response') continue;
+  if (type === 'radio') {
+    const group = el.name ? [...document.querySelectorAll('input[type=radio]')].filter((r) => r.name === el.name) : [el];
+    group.forEach((r) => seen.add(r));
+    fields.push({ ref: el.name ? 'input[type=radio][name="' + el.name.replace(/"/g, '\\"') + '"]' : ref(el), kind: 'radio',
+      label: labelOf(group[0].closest('fieldset') || el.parentElement?.parentElement || el),
+      options: group.map((r) => ({ ref: ref(r), label: labelOf(r), value: r.value, checked: r.checked })), required: group.some(required) });
+    continue;
+  }
+  const f = { ref: ref(el), kind: el.tagName === 'SELECT' ? 'select' : el.tagName === 'TEXTAREA' ? 'textarea'
+    : el.getAttribute('role') === 'combobox' ? 'combobox' : el.isContentEditable && el.tagName !== 'INPUT' ? 'richtext' : type,
+    label: labelOf(el), required: required(el) };
+  if (f.kind === 'combobox' && el.tagName === 'INPUT') f.typed = true;  // type to filter, then pick
+  if (type === 'password') f.value = el.value ? '(hidden)' : '';
+  else if (type === 'file') f.value = [...el.files].map((x) => x.name).join(', ');
+  else if (type === 'checkbox') f.value = el.checked;
+  else if (f.kind === 'select') { f.value = norm(el.selectedOptions[0]?.text || ''); f.options = [...el.options].map((o) => norm(o.text)).slice(0, 60); }
+  else if ((f.kind === 'combobox' && !f.typed) || f.kind === 'richtext') f.value = norm(el.innerText).slice(0, 200);
+  else f.value = el.value.length > 200 ? el.value.slice(0, 200) + '… (' + el.value.length + ' chars)' : el.value;
+  const err = errorOf(el);
+  if (err) f.error = err;
+  fields.push(f);
+}
+// Choice buttons (Yes/No and the like): buttons that say whether they are pressed or checked, grouped by question.
+const groups = new Map();
+for (const b of document.querySelectorAll('button[aria-pressed], [role=radio]:not(input), [role=switch]:not(input), [aria-checked]:not(input)')) {
+  if (!shown(b)) continue;
+  const q = labelOf(b) === label(b) ? labelOf(b.parentElement) : labelOf(b);
+  if (!groups.has(q)) groups.set(q, []);
+  groups.get(q).push(b);
+}
+for (const [q, bs] of groups) {
+  const on = (b) => b.getAttribute('aria-pressed') === 'true' || b.getAttribute('aria-checked') === 'true';
+  fields.push({ ref: ref(bs[0]), kind: 'choice', label: q, value: bs.filter(on).map(label).join(', '),
+    options: bs.map((b) => ({ ref: ref(b), label: label(b), selected: on(b) })), required: bs.some(required) });
+}
+const buttons = [...document.querySelectorAll('button, input[type=submit], input[type=button], [role=button]')]
+  .filter((b) => shown(b) && label(b) && !b.hasAttribute('aria-pressed') && b.getAttribute('role') !== 'radio')
+  .slice(0, 40).map((b) => ({ ref: ref(b), text: label(b).slice(0, 60), guarded: risky(b) }));
+return { ok: true, url: location.href, title: document.title, fields, buttons };
+"""
+
+
 def fill_in(template: str, **values) -> str:
     """Put VALUES (as JSON) in for __KEY__ placeholders, in one pass (a value is never rescanned)."""
     return re.sub(r"__([A-Z]+)__", lambda m: json.dumps(values[m.group(1).lower()])
@@ -478,12 +716,33 @@ def click_values(a) -> dict:
     css = a.selector if a.selector else None
     if a.text is None and not css:
         sys.exit("qbctl click: give a CSS selector, or --text TEXT")
-    return {"css": css, "text": a.text, "role": a.role, "exact": a.exact, "nth": a.nth}
+    return {"css": css, "text": a.text, "role": a.role, "exact": a.exact, "nth": a.nth, "confirm": a.confirm}
+
+
+UPLOAD_MAX = 10 * 1024 * 1024  # bytes in total: the files travel into the page as a script
+
+
+def upload(css: str, paths: list[str]) -> dict:
+    import base64
+    import mimetypes
+    files, total = [], 0
+    for p in paths:
+        f = Path(p).expanduser()
+        if not f.is_file():
+            return {"ok": False, "error": f"no such file: {f}"}
+        total += f.stat().st_size
+        if total > UPLOAD_MAX:
+            return {"ok": False, "error": f"files over {UPLOAD_MAX // 1048576} MB in total; upload larger ones by hand"}
+        files.append({"name": f.name, "type": mimetypes.guess_type(f.name)[0] or "application/octet-stream",
+                      "b64": base64.b64encode(f.read_bytes()).decode()})
+    return page_action(UPLOAD_JS, timeout=30, css=css, files=files)
 
 
 # ---------- commands ----------
 
 def cmd_open(a):
+    if B.name == "agent" and running():
+        herdr_agent_tab(focus=False)  # this agent's space gets an Agent browser tab (if Raja closed it)
     if not a.tab:
         guard_now()  # loading over the page: only over the expected one
     send(f":open {'-t ' if a.tab else ''}{a.url}")
@@ -543,6 +802,93 @@ def cmd_click(a):
 
 def cmd_select(a):
     done(page_action(SELECT_JS, timeout=15, css=a.selector, option=a.option, byvalue=a.value))
+
+
+def cmd_upload(a):
+    done(upload(a.selector, a.files))
+
+
+def cmd_form(a):
+    done(page_action(FORM_JS, timeout=15), pretty=True)
+
+
+def find_field(fields: list[dict], key: str) -> dict | str:
+    """The field KEY names: its ref, else its label (exact, then starting with, then containing;
+    case and spacing ignored). A string explains a miss or an ambiguity."""
+    norm = lambda s: re.sub(r"\s+", " ", s or "").strip().casefold().rstrip(" *")
+    for f in fields:
+        if key == f["ref"]:
+            return f
+    k = norm(key)
+    for test in (lambda l: l == k, lambda l: l.startswith(k), lambda l: k in l):
+        hits = [f for f in fields if test(norm(f["label"]))]
+        if len(hits) == 1:
+            return hits[0]
+        if len(hits) > 1:
+            return f"{key!r} matches {len(hits)} fields: " + "; ".join(repr(f['label'][:50]) for f in hits[:6])
+    return f"no field labelled {key!r}"
+
+
+def fill_field(f: dict, value) -> dict:
+    kind, ref = f["kind"], f["ref"]
+    if kind in ("radio", "choice"):
+        want = str(value).strip().casefold()
+        opts = f.get("options") or []
+        o = next((o for o in opts if o["label"].casefold() == want or str(o.get("value", "")).casefold() == want), None) \
+            or next((o for o in opts if want in o["label"].casefold()), None)
+        if not o:
+            return {"ok": False, "error": f"no option {value!r}; options: " + " | ".join(o["label"] for o in opts)}
+        if o.get("selected") or o.get("checked"):
+            return {"ok": True, "chosen": o["label"], "note": "already selected"}
+        # An option of a choice group never submits, so the submit guard doesn't apply.
+        r = page_action(CLICK_JS, css=o["ref"], text=None, role=None, exact=False, nth=1, confirm=True)
+        return r | ({"chosen": o["label"]} if r.get("ok") else {})
+    if kind in ("select", "combobox"):
+        if f.get("typed"):  # a searchable dropdown: type to filter its options first
+            page_action(FILL_JS, css=ref, value=str(value))
+            time.sleep(0.5)
+        return page_action(SELECT_JS, timeout=15, css=ref, option=str(value), byvalue=False)
+    if kind == "checkbox":
+        if not isinstance(value, bool):
+            return {"ok": False, "error": "a checkbox takes true or false"}
+        if f.get("value") is value:
+            return {"ok": True, "checked": value, "note": "already so"}
+        return page_action(CLICK_JS, css=ref, text=None, role=None, exact=False, nth=1, confirm=True)
+    if kind == "file":
+        return upload(ref, value if isinstance(value, list) else [value])
+    if kind == "richtext":
+        return {"ok": False, "error": "rich-text editors aren't supported; use click and key"}
+    if isinstance(value, (dict, list)):
+        return {"ok": False, "error": f"a {kind} field takes text"}
+    if isinstance(value, bool):
+        return {"ok": False, "error": f"a {kind} field takes text, not true/false"}
+    return page_action(FILL_JS, css=ref, value=str(value))
+
+
+def cmd_fill_form(a):
+    raw = Path(a.file).expanduser().read_text() if a.file else a.json
+    if not raw:
+        sys.exit("qbctl fill-form: give the fields as JSON, or --file F")
+    try:
+        wanted = json.loads(raw)
+    except ValueError as e:
+        sys.exit(f"qbctl fill-form: not JSON: {e}")
+    if not isinstance(wanted, dict):
+        sys.exit('qbctl fill-form: JSON must be an object: {"label or ref": value, ...}')
+    snap = page_action(FORM_JS, timeout=15)
+    if not snap.get("ok"):
+        done(snap)
+    results, ok = {}, True
+    for key, value in wanted.items():
+        f = find_field(snap["fields"], key)
+        r = {"ok": False, "error": f} if isinstance(f, str) else fill_field(f, value) | {"field": f["label"][:60], "kind": f["kind"]}
+        if r.get("guard") or r.get("submit_guard"):
+            done(r)
+        r.pop("value", None) if isinstance(r.get("value"), str) and len(r["value"]) > 80 else None
+        results[key] = r
+        ok &= bool(r.get("ok"))
+        time.sleep(0.3)
+    done({"ok": ok, "fields": results, "submitted": False}, pretty=True)
 
 
 def cmd_fill(a):
@@ -618,7 +964,7 @@ def cmd_download(a):
                 guard_now()
                 send(f":download {a.url}")
             else:
-                values = {"css": a.click, "text": a.text, "role": a.role, "exact": False, "nth": 1}
+                values = {"css": a.click, "text": a.text, "role": a.role, "exact": False, "nth": 1, "confirm": a.confirm}
                 r = page_action(CLICK_JS, **values)
                 if not r.get("ok"):
                     stage.rmdir()
@@ -644,6 +990,18 @@ def cmd_download(a):
 
 def cmd_key(a):
     guard_now()
+    if not a.confirm and re.search(r"<(ctrl-|shift-)?(return|enter)>|<space>", a.keys, re.I):
+        # Enter in a form field can submit the form; Enter or Space on a risky button clicks it.
+        r = js(FINDER + r"""
+            const e = document.activeElement;
+            if (!e || e === document.body) return false;
+            if (e.matches('button, a, input[type=submit], input[type=button], [role=button]') && risky(e)) return true;
+            return !!(e.closest('form') && e.tagName !== 'TEXTAREA' && !e.isContentEditable);""", body=True, guard=GUARD)
+        if r.get("guard"):
+            done(r)
+        if r.get("value"):
+            done({"ok": False, "submit_guard": True, "error": "refused by the submit guard: this key can submit the form or "
+                  "press a submit/pay/send/delete button. Ask Raja; rerun with --confirm once he agrees."})
     send(f":fake-key {a.keys}")
     done({"ok": True})
 
@@ -708,9 +1066,11 @@ def cmd_show(a):
     if B.name is None:
         sys.exit("qbctl show: only for an agent profile (--profile NAME); Raja's browser is the Herdr Browser tab")
     ensure_running()
+    if not a.overlay and herdr_agent_tab(focus=True):
+        done({"ok": True, "shown": "Herdr tab: Agent browser"})
     r = subprocess.run(["hyprctl", "dispatch", f'hl.dsp.workspace.toggle_special("{AGENT_WORKSPACE}")'],
                        capture_output=True, text=True)
-    done({"ok": r.returncode == 0, "output": (r.stdout + r.stderr).strip()})
+    done({"ok": r.returncode == 0, "shown": "overlay special:qbctl (run again to hide)", "output": (r.stdout + r.stderr).strip()})
 
 
 def cmd_quit(a):
@@ -752,19 +1112,27 @@ def main():
     s = command("click", cmd_click); s.add_argument("selector", nargs="?")
     s.add_argument("--text"); s.add_argument("--role"); s.add_argument("--exact", action="store_true")
     s.add_argument("--nth", type=int, default=1)
+    confirm_help = "Raja agreed: allow a submit/pay/send/delete action"
+    s.add_argument("--confirm", action="store_true", help=confirm_help)
     s = command("select", cmd_select); s.add_argument("selector"); s.add_argument("option")
     s.add_argument("--value", action="store_true", help="OPTION is the option's value, not its text")
     s = command("fill", cmd_fill); s.add_argument("selector"); s.add_argument("text")
+    s = command("upload", cmd_upload); s.add_argument("selector"); s.add_argument("files", nargs="+")
+    command("form", cmd_form)
+    s = command("fill-form", cmd_fill_form); s.add_argument("json", nargs="?"); s.add_argument("--file")
     s = command("download", cmd_download); s.add_argument("--dir", required=True); s.add_argument("--name")
     s.add_argument("--click", metavar="CSS"); s.add_argument("--text"); s.add_argument("--role")
     s.add_argument("--url"); s.add_argument("--timeout", type=float, default=120)
+    s.add_argument("--confirm", action="store_true", help=confirm_help)
     s = command("key", cmd_key); s.add_argument("keys")
+    s.add_argument("--confirm", action="store_true", help=confirm_help)
     s = command("wait", cmd_wait); s.add_argument("--timeout", type=float, default=20)
     s = command("shot", cmd_shot); s.add_argument("file", nargs="?")
     s = command("tabs", cmd_tabs); s.add_argument("--all", action="store_true", help="every window, not just the active one")
     s = command("tab", cmd_tab); s.add_argument("n", type=int)
     s = command("cmd", cmd_cmd); s.add_argument("commands", nargs="+")
-    command("show", cmd_show)
+    s = command("show", cmd_show)
+    s.add_argument("--overlay", action="store_true", help="toggle the special:qbctl overlay instead of the Herdr tab")
     command("quit", cmd_quit)
     a = p.parse_args()
 

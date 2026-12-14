@@ -34,7 +34,12 @@ Speed:
                                   the same for space ID (from `space`); if you have moved on to
                                   another space, it loads there without switching, and says so
   herdr-browser space             the current Herdr space's id (remember it before a slow job)
-  herdr-browser report TAB W H    a mod reports its tab id and size (logical px)
+  herdr-browser agent [--space ID] [--no-focus]
+                                  show that space's (default: this one's) Agent browser tab, made if
+                                  needed: it shows the agents' qutebrowser (qbctl --profile agent),
+                                  separate logins, never Raja's. --no-focus: make it, don't switch
+  herdr-browser report TAB W H [KIND]
+                                  a mod reports its tab id and size (logical px); KIND agent or browser
   herdr-browser theme JSON        the mod reports Herdr's theme ({dark, colors}); qutebrowser follows
   herdr-browser status            what the helper sees, for debugging
 
@@ -69,6 +74,11 @@ HIDDEN = "special:herdrweb"
 ADBLOCK_CACHE = Path.home() / ".local/share/qutebrowser/adblock-cache.dat"
 ADBLOCK_MAX_AGE = 7 * 24 * 3600  # refresh the ad-block lists weekly
 QB_CLASSES = ("org.qutebrowser.qutebrowser", "qutebrowser")
+# The agents' qutebrowser (qbctl --profile agent): shown over "Agent browser" tabs
+# only; otherwise it waits on its own hidden workspace (~/.config/hypr/qbctl.lua).
+AGENT_CLASSES = ("qbctl-agent",)
+AGENT_HIDDEN = "special:qbctl"
+AGENT_NAME = "Agent browser"  # keep in sync with mods/browser and mods/tabs-raja
 MARK = "#FE01FD"  # must match the marker colour in the mod
 TICK_ACTIVE, TICK_IDLE = 0.05, 1.0  # Herdr status polling: Browser tab exists / not
 FULL_REFRESH = 0.25  # re-read Hyprland geometry at least this often while active
@@ -271,6 +281,7 @@ class Glue:
         self.verify_result: tuple[str, tuple, tuple] | None = None  # (calib key, rect, herdr size)
         self.active = False  # a Browser tab exists
         self.adblock_checked_at = 0.0
+        self.agent_placed = False  # the agent browser's window was put over an Agent browser tab
 
     # -- geometry --
 
@@ -324,9 +335,9 @@ class Glue:
                                               stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL,
                                               start_new_session=True))
 
-    def hide(self, qb) -> None:
-        if qb and qb["workspace"]["name"] != HIDDEN:
-            dispatch(f"hl.dsp.window.move({{ workspace = '{HIDDEN}', follow = false, window = 'address:{qb['address']}' }})")
+    def hide(self, qb, where: str = HIDDEN) -> None:
+        if qb and qb["workspace"]["name"] != where:
+            dispatch(f"hl.dsp.window.move({{ workspace = '{where}', follow = false, window = 'address:{qb['address']}' }})")
         if qb and qb["address"] == self.shown_addr:
             self.shown_addr = None
 
@@ -461,6 +472,7 @@ class Glue:
         self.no_overlay()
         clients = hypr_json("clients") or []
         windows = qb_windows(clients)
+        agent = find_client(clients, AGENT_CLASSES)
         pid = qb_pid()
         if pid:
             self.refresh_adblock()
@@ -468,6 +480,9 @@ class Glue:
         if status is None:  # Herdr not running: keep the browser out of the way
             for qb in windows.values():
                 self.hide(qb)
+            if agent and self.agent_placed:
+                self.hide(agent, AGENT_HIDDEN)
+                self.agent_placed = False
             return
         if time.time() - self.tabs_at > 1.0:
             info = herdr_tab_info()
@@ -475,10 +490,14 @@ class Glue:
                 self.tabs = info
                 self.tabs_at = time.time()
         reports = self.reports()
-        tabs = {t: r for t, r in reports.items() if t in self.tabs}  # the Browser tabs
-        # A Browser tab not drawn since a restart hasn't reported yet: go by its name.
-        tabs |= {t: {} for t, (_s, name) in self.tabs.items() if name == "Browser" and t not in tabs}
-        self.active = bool(tabs)
+        known = {t: r for t, r in reports.items() if t in self.tabs}  # the Browser mod's tabs
+        # A tab not drawn since a restart hasn't reported yet: go by its name.
+        known |= {t: {} for t, (_s, name) in self.tabs.items() if name in ("Browser", AGENT_NAME) and t not in known}
+        # Agent browser tabs show the agents' qutebrowser; the rest ("tabs") Raja's.
+        agent_tabs = {t: r for t, r in known.items()
+                      if r.get("kind", "agent" if self.tabs[t][1] == AGENT_NAME else "browser") == "agent"}
+        tabs = {t: r for t, r in known.items() if t not in agent_tabs}
+        self.active = bool(known)
         self.forget_gone(reports, windows, tabs)
         self.match(tabs, windows, pid)
         if self.deliver(tabs, windows, pid) and not pid:
@@ -492,21 +511,35 @@ class Glue:
                     mon = m
                     visible = not m.get("specialWorkspace", {}).get("name")
         tab = status.get("tab")
-        if not (visible and tab in tabs and not (status.get("overlays") or [])):
+        if not (visible and tab in known and not (status.get("overlays") or [])):
             tab = None
-        wid = self.map.get(tab) if tab else None
+        show_agent = tab in agent_tabs
+        wid = self.map.get(tab) if tab and not show_agent else None
         for w, qb in windows.items():
             if w != wid:
                 self.hide(qb)
+        # The agents' window: managed while Agent browser tabs exist (or it is still
+        # over one); left alone otherwise, so `qbctl show --overlay` keeps working.
+        if agent and not show_agent and (agent_tabs or self.agent_placed):
+            self.hide(agent, AGENT_HIDDEN)
+            self.agent_placed = False
+            if agent["address"] == self.shown_addr:
+                self.shown_addr = None
         if not tab:
             return
-        if not pid:
-            self.start_qutebrowser()
-            return
-        qb = windows.get(wid) if wid is not None else None
-        if not qb:
-            return  # its window is on its way
-        rep = tabs[tab]
+        if show_agent:
+            qb = agent
+            if not qb:
+                return  # the agent browser isn't running: the mod's hint says so
+            rep = agent_tabs[tab]
+        else:
+            if not pid:
+                self.start_qutebrowser()
+                return
+            qb = windows.get(wid) if wid is not None else None
+            if not qb:
+                return  # its window is on its way
+            rep = tabs[tab]
         if rep.get("w") and rep.get("h"):
             reported = (float(rep["w"]), float(rep["h"]))
             if reported != self.last_mod_size:
@@ -538,6 +571,8 @@ class Glue:
         tx, ty = round(herdr_win["at"][0] + x), round(herdr_win["at"][1] + y)
         if self.place(qb, ws, tx, ty, round(w), round(h)):
             self.schedule_verify()
+        if show_agent:
+            self.agent_placed = True
         if self.shown_addr != qb["address"]:
             focus_window(qb["address"])
             self.shown_addr = qb["address"]
@@ -617,8 +652,27 @@ def daemon() -> None:
 
 # ---------- commands ----------
 
-def report(tab: str, w: str, h: str) -> None:
-    write_json(TABS_DIR / f"{tab}.json", {"tab": tab, "w": float(w), "h": float(h), "at": time.time()})
+def report(tab: str, w: str, h: str, kind: str = "browser") -> None:
+    write_json(TABS_DIR / f"{tab}.json", {"tab": tab, "w": float(w), "h": float(h), "kind": kind, "at": time.time()})
+
+
+def open_agent(space: str | None, focus: bool = True) -> None:
+    """Show space's (default: the current one's) Agent browser tab, made there if missing."""
+    run("systemctl", "--user", "start", "herdr-browser.service", timeout=5)
+    status = herdr_status()
+    if status is None:
+        sys.exit("herdr-browser agent: Herdr isn't running")
+    space = space or status.get("space")
+    reports = Glue.reports(None)
+    tab = next((t for t, (s, name) in (herdr_tab_info() or {}).items()
+                if s == space and (name == AGENT_NAME or reports.get(t, {}).get("kind") == "agent")), None)
+    if tab:
+        if focus:
+            run("herdr-app", "do", "tab.select", json.dumps({"id": tab}))
+        print(tab)
+        return
+    run("herdr-app", "do", "tab.new", json.dumps({"name": AGENT_NAME, "mod": "browser", "props": {"agent": True},
+                                                "space": space, "focus": focus}))
 
 
 def open_browser(url: str | None, space: str | None = None) -> None:
@@ -670,10 +724,11 @@ def queue_url(tab: str, url: str) -> None:
 def open_in_space(url: str | None, space: str, name: str) -> None:
     """A page for a space you have since left (e.g. a slow render): into that
     space's Browser tab (made there without switching to it), and a note."""
-    def browser_tab():
-        reported = set(Glue.reports(None))
+    def browser_tab():  # Raja's Browser tab there, never an Agent browser tab
+        reported = Glue.reports(None)
         return next((t for t, (s, n) in (herdr_tab_info() or {}).items()
-                     if s == space and (t in reported or n == "Browser")), None)
+                     if s == space and n != AGENT_NAME and reported.get(t, {}).get("kind") != "agent"
+                     and (t in reported or n == "Browser")), None)
     tab = browser_tab()
     if not tab:
         run("herdr-app", "do", "tab.new", json.dumps({"name": "Browser", "mod": "browser", "space": space, "focus": False}))
@@ -742,6 +797,8 @@ def show_status() -> None:
         "overlays": st.get("overlays"),
         "qutebrowser": [{k: c.get(k) for k in ("address", "title", "at", "size")} | {"workspace": c["workspace"]["name"]}
                         for c in (hypr_json("clients") or []) if c.get("class") in QB_CLASSES],
+        "agent_browser": [{k: c.get(k) for k in ("address", "title", "at", "size")} | {"workspace": c["workspace"]["name"]}
+                          for c in (hypr_json("clients") or []) if c.get("class") in AGENT_CLASSES],
         "measured_now": measure(),
     }, indent=2))
 
@@ -752,8 +809,18 @@ if __name__ == "__main__":
         print(__doc__)
     elif args[0] == "daemon":
         daemon()
-    elif args[0] == "report" and len(args) == 4:
+    elif args[0] == "report" and len(args) in (4, 5):
         report(*args[1:])
+    elif args[0] == "agent":
+        rest, space, focus = args[1:], None, True
+        while rest:
+            if rest[0] == "--space" and len(rest) >= 2:
+                space, rest = rest[1] or None, rest[2:]
+            elif rest[0] == "--no-focus":
+                focus, rest = False, rest[1:]
+            else:
+                sys.exit(__doc__)
+        open_agent(space, focus)
     elif args[0] == "open":
         rest = args[1:]
         space = None
