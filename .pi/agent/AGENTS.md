@@ -44,6 +44,108 @@ discussion and limitations, with figures, tables and citations.
 - Raja reads a `.qmd` through Quarto's live HTML preview (Ctrl+Shift+Q in
   Herdr), so the HTML format has to keep building.
 
+## Writing
+
+Write papers, reports, briefs and progress notes for a smart reader from
+outside the field who has little time. The reader should get through the
+text once, without rereading, and remember its point. Thresholds marked
+"default" are rules of thumb; the rest come from published guidance
+(sources: `~/Proj/writing-guide/`).
+
+### Structure
+
+- Lead with the answer. The first two sentences of the abstract, the
+  introduction and each results section say what was found and whether the
+  goal was met. Then one sentence on what follows and where. Method and
+  setup come after.
+- One topic per paragraph, stated in its first sentence. Keep paragraphs
+  under 150 words, never over 250. The abstract is at most 150 words
+  (default).
+- Argue in connected paragraphs. Use bullets for lists of like items, and
+  for briefs and progress notes. Make list items parallel: same form, same
+  kind of opening word.
+- Use a table for three or more items that share attributes, such as runs
+  or settings. Introduce it in the sentence before and say what it shows
+  in one sentence after.
+- Signpost each turn: from setup to result, from result to explanation, or
+  to a contrasting point. The reader's next question works well: "Why did
+  the baseline improve? Mostly because ...".
+- Subsection headings and captions state the point, not the topic: "Error
+  falls with lead time", not "Error by lead time". A caption then gives what
+  the reader needs to read the figure: units, groups, n. A paper keeps its
+  standard top-level section names.
+- Keep reference detail out of the argument's path. Related work comes
+  after the idea. Put timestamps, commit hashes, parameter lists, data
+  provenance and rule histories in a table or an appendix. Put minor
+  caveats in footnotes. A caveat that could change the conclusion stays in
+  the text.
+- Say in one sentence what evidence would change the conclusion.
+- End on the one thing to remember, said plainly.
+- Briefs and progress notes: verdict first, numbers second, caveats third.
+  One bullet per run or decision, two lines at most. Dates and run ids go
+  at the end of the bullet, not the start.
+
+### Explaining
+
+- Define a term in the sentence where the reader first needs it, not in a
+  block up front. Then use that one name for it throughout; don't switch
+  between "the baseline", "the reference model" and "persistence".
+- Spell out each abbreviation at first use. Use at most five in a document
+  (default) and coin none. Write out any term used fewer than three times.
+- Before a technical section, give the plain version in two or three
+  sentences: what goes in, what comes out, and why it should work.
+- Give a concrete case before the general claim: one example, one plot,
+  one worked day.
+- Use an analogy when it makes an idea click, and only for that idea.
+
+### Sentences
+
+- One idea per sentence. Aim for 25 words or fewer and split anything over
+  40 (default).
+- Keep the verb within eight words of its subject, with no bracket or
+  inserted clause in between. "The model, which ..., fails" becomes "The
+  model fails. It ...".
+- Start a sentence with something the previous one mentioned. End it on
+  the point to remember.
+- Name who or what acts and make the action a verb: "we tested", "error
+  fell", not "the testing of", "a reduction in error occurred".
+- Put claim, method, caveat and data source in separate sentences. Use at
+  most one semicolon and one pair of brackets per sentence (default).
+- Put at most two modifiers before a noun (default). "The two-stage
+  monthly-refit hourly demand model" becomes "the hourly demand model,
+  refit monthly in two stages".
+- Don't start a sentence with a number, a symbol or a code name.
+
+### Numbers
+
+- Say the direction in words, then the rounded size with its interval, and
+  name the comparator in the same sentence: "Error fell 12% against the
+  naive forecast (interval 8 to 15%)".
+- Give a relative change with the values behind it: "fell 12%, from 0.50
+  to 0.44".
+- Explain a probability as counts: "Of 100 days, the model flags 30, and 24
+  of those are real spikes."
+- At most two figures per sentence (default). An estimate with its
+  interval, or a change with its before and after values, counts as one.
+  The rest go in a table.
+- A verdict sentence ("the target was met") has no number in it. The
+  numbers follow in the next sentence.
+- Round effects to two or three significant digits and intervals to one or
+  two, in the code that formats inline values.
+
+### Voice and finishing
+
+- Write as you would explain it to a colleague: "we", contractions and the
+  short everyday word. Cut words that add nothing. Keep the tone steady,
+  with no jokes and no bureaucratic phrasing.
+- State a claim plainly and put doubt in its own sentence, labelled as
+  untested: "The effect holds in both years. Why is less clear: the
+  explanation in Section 5 is untested." Don't soften every claim with
+  "may" or "might".
+- Before handing over, read only the first sentence of each paragraph. They
+  alone should tell the story; if not, reorder. Then remove draft leftovers:
+  typos, cut-off headings, unexplained shorthand and notes to self.
+
 ## Explaining commands
 
 Raja wants to learn from the commands you run, not only see the results.
