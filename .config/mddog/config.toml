@@ -6,6 +6,11 @@
 # 182 cells wide, so 127 is 70% of it: 30% of the width as margins, about 27 cells each side.
 max_width = 127
 
+# Copy the text you highlight (mouse drag, or double-click a word) as soon as you let go.
+# mddog's own copy key is Super+C, which Omarchy takes for its universal copy, and Ctrl+C
+# quits mddog, so copy on release is the way to copy in a Herdr tab. c copies the whole file.
+copy_on_select = true
+
 # Colours: the Gruvbox palette Omarchy and Herdr use, softer than the default github-dark
 # (see themes/gruvbox-soft.css, relative to this folder). Light terminals keep GitHub's light.
 # In a viewer, . and , step through every theme (built-ins, then the files in themes/:
