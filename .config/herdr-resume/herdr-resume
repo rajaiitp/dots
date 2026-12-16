@@ -1,81 +1,121 @@
 #!/usr/bin/env bash
-# Resume agents in Herdr terminals after a reboot.
+# Resume agents in Herdr terminals whenever Herdr's core starts.
 #
-# A reboot keeps every Herdr terminal but swaps its program for a fresh shell.
-# Agents record how to resume themselves in the terminal's `resume` label
-# (Pi does it in ~/.pi/agent/extensions/herdr-resume.ts) and labels survive.
-# This types that command into each terminal that is back to a bare shell.
+# When the core stops (a reboot, `hc server stop`), kept terminals survive but
+# lose their programs; the next core start gives each a fresh shell. Agents
+# store how to resume in the terminal's `resume` label (Pi: the herdr-resume
+# extension), and labels survive. This types that command into each terminal
+# that is back to a bare shell, as the core brings it back.
 #
-#   herdr-resume            resume now
-#   herdr-resume --wait     wait for Herdr's core to start, then resume
-#   herdr-resume install    run `--wait` at every login (systemd user service)
+#   herdr-resume             resume now and for the next 30 s (if the core runs)
+#   herdr-resume install     run it on every core start, and start the core
+#                            with the desktop session (systemd user units)
 #   herdr-resume uninstall
 #
 # Any agent can use it: `hc label "$HC_TERMINAL_ID" resume='claude --continue'`.
 set -euo pipefail
 
-unit=herdr-resume.service
-self=$(readlink -f "${BASH_SOURCE[0]}")
+units=~/.config/systemd/user
+sock="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/herdr-core/default.sock"
 
 case ${1:-} in
     install)
-        mkdir -p ~/.config/systemd/user
-        cat >~/.config/systemd/user/$unit <<EOF
+        mkdir -p "$units"
+        # The core creates its socket on every start, whoever starts it.
+        cat >"$units/herdr-resume.path" <<'EOF'
 [Unit]
-Description=Resume agents in Herdr terminals after a reboot
+Description=Resume Herdr agents whenever Herdr's core starts
 
-[Service]
-ExecStart=$self --wait
+[Path]
+PathChanged=%t/herdr-core/default.sock
 
 [Install]
-WantedBy=default.target
+WantedBy=graphical-session.target
+EOF
+        cat >"$units/herdr-resume.service" <<EOF
+[Unit]
+Description=Resume Herdr agents in the terminals the core brings back
+
+[Service]
+Type=exec
+ExecStart=$(readlink -f "${BASH_SOURCE[0]}")
+EOF
+        # Not at boot (the user manager lingers): the core passes its
+        # environment (WAYLAND_DISPLAY, DISPLAY, Hyprland) to every terminal.
+        cat >"$units/herdr-resume-core.service" <<EOF
+[Unit]
+Description=Start Herdr's core with the desktop session
+After=graphical-session.target herdr-resume.path
+
+[Service]
+Type=oneshot
+ExecStart=$(command -v hc) server start
+
+[Install]
+WantedBy=graphical-session.target
 EOF
         systemctl --user daemon-reload
-        systemctl --user enable --now $unit
+        systemctl --user enable --now herdr-resume.path
+        systemctl --user enable herdr-resume-core.service
         exit
         ;;
     uninstall)
-        systemctl --user disable --now $unit || true
-        rm -f ~/.config/systemd/user/$unit
+        systemctl --user disable --now herdr-resume.path herdr-resume-core.service || true
+        rm -f "$units"/herdr-resume{.path,.service,-core.service}
         systemctl --user daemon-reload
         exit
         ;;
 esac
 
-# Run from inside a Herdr terminal, hc would tag sends with <hc from="tN">,
-# which a shell can't parse. Send as nobody.
+# Only if the core answers: the socket also changes when it stops. Asked
+# without hc, which would start a core that was stopped on purpose.
+python3 -c 'import socket, sys; s = socket.socket(socket.AF_UNIX); s.settimeout(2); s.connect(sys.argv[1])' \
+    "$sock" 2>/dev/null || exit 0
+
+# From inside a terminal, hc would tag sends with <hc from="tN">. Send as nobody.
 unset HC_TERMINAL_ID HC_SCOPE
 
-if [[ ${1:-} == --wait ]]; then
-    # The core starts with the Herdr app, which may open long after login.
-    # Test the socket first: other hc commands would start the core themselves.
-    sock="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/herdr-core/default.sock"
-    until [[ -S $sock ]] && hc ls >/dev/null 2>&1; do sleep 5; done
-    sleep 5 # the core is giving its lost terminals their shells
-fi
+out=$(mktemp)
+trap 'rm -f "$out"' EXIT
 
-resumed=()
-for t in $(hc ls --json | jq -r '.terminals[] | select(.state == "live") | .address'); do
-    info=$(hc get "$t" --json) || continue
-    cmd=$(jq -r 'select(.keep) | .labels.resume // empty' <<<"$info")
-    [[ -n $cmd ]] || continue
+resume() { # address shell-pid
+    local t=$1 pid=$2 info i
+    # Wait for the prompt (a fresh terminal's screen is empty until then).
+    for ((i = 0; i < 30; i++)); do
+        [[ -n $(hc read "$t" 2>/dev/null | tr -d '[:space:]') ]] && break
+        sleep 0.1
+    done
+    info=$(hc get "$t" --json) || return 0
+    # Kept, labelled, and still that bare shell.
+    jq -e --argjson pid "$pid" '.keep and (.labels.resume // "") != "" and .foreground.pid == $pid' \
+        <<<"$info" >/dev/null || return 0
+    hc send "$t" "$(jq -r .labels.resume <<<"$info")" >/dev/null &&
+        jq -r '.labels.where // .address' <<<"$info" >>"$out"
+}
 
-    # Only a bare shell needs its agent back; anything else is still running.
-    case $(jq -r '.foreground.name // empty' <<<"$info") in
-        zsh | bash | fish | sh | dash | nu) ;;
-        *) continue ;;
-    esac
+# "address <tab> shell pid" for every terminal running a bare shell: from the
+# first record (all terminals) and from each later `foreground` event.
+filter='def shell: (.name // "") | test("^(zsh|bash|fish|sh|dash|nu)$");
+  if .terminals then .terminals[] | select(.state == "live" and (.foreground | shell))
+    | "\(.address)\t\(.foreground.pid)"
+  elif .params.type == "foreground" and (.params.data | shell)
+    then "\(.params.terminal)\t\(.params.data.pid)"
+  else empty end'
 
-    # Give a brand-new shell a moment to draw its prompt before typing into it.
-    pid=$(jq -r '.foreground.pid' <<<"$info")
-    while (($(ps -o etimes= -p "$pid" 2>/dev/null || echo 9) < 1)); do sleep 0.3; done
-
-    if hc send "$t" "$cmd" >/dev/null; then
-        resumed+=("$(jq -r '.labels.where // .address' <<<"$info")")
-    fi
+declare -A seen=()
+jobs=()
+# Stop once nothing has come back for 30 s, so an agent quit or killed later
+# is left alone.
+exec {events}< <(timeout 120 hc events --json 2>/dev/null | jq --unbuffered -r "$filter")
+while IFS=$'\t' read -r -t 30 -u "$events" t pid; do
+    [[ -z ${seen[$t:$pid]:-} ]] || continue
+    seen[$t:$pid]=1
+    resume "$t" "$pid" &
+    jobs+=($!)
 done
 
-if ((${#resumed[@]})); then
-    printf 'resumed: %s\n' "${resumed[@]}"
-    notify-send -a Herdr "Resumed ${#resumed[@]} agent(s)" "$(printf '%s\n' "${resumed[@]}")" 2>/dev/null || true
+((${#jobs[@]})) && wait "${jobs[@]}"
+if [[ -s $out ]]; then
+    sed 's/^/resumed: /' "$out"
+    notify-send -a Herdr "Resumed $(wc -l <"$out") agent(s)" "$(cat "$out")" 2>/dev/null || true
 fi

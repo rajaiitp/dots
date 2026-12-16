@@ -4,7 +4,8 @@
  * Herdr keeps a terminal through a reboot but replaces its program with a
  * shell. Terminal labels survive, so this stores how to resume the session in
  * the terminal's `resume` label. ~/.config/herdr-resume/herdr-resume types it
- * into the shell when Herdr starts again.
+ * into the shell as soon as the desktop session (and with it Herdr's core)
+ * starts again.
  *
  * Quitting Pi normally clears the label. Being killed by a signal (reboot,
  * logout, kill) leaves it, so the session comes back.
