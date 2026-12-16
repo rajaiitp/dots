@@ -7,7 +7,8 @@
 // mdd is a local build of mddog 1.15.2 with mddog-zoom.patch (here, two commits): + or = and -
 // size the text in that tab only, z resets, `zoom` in ~/.config/mddog/config.toml sets the start;
 // and . or , step through the themes (built-ins, then ~/.config/mddog/themes/*.css) and save
-// the pick in config.toml, as Enter in the T picker does.
+// the pick in config.toml, as Enter in the T picker does; and each file reopens where you left
+// it (~/.local/state/mddog/positions, saved on quit, on switching files and after 2 s still).
 // To rebuild: clone qu8n/mddog at the release tag, `git am` the patch, cargo build --release,
 // copy target/release/mdd to ~/.local/opt/mddog-<version>/ and point the exec line of the wrapper
 // ~/.local/bin/mdd at it. The wrapper sets TERM_PROGRAM=herdr inside Herdr (herdr-core says it is
