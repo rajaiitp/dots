@@ -3,8 +3,12 @@
 
 # The page's widest width, in terminal cells (default 100); a wider window centres the page
 # with equal margins. mddog has no percentage option. A Herdr tab with the sidebar open is
-# 182 cells wide, so 146 is 80% of it: 20% of the width as margins, 18 cells each side.
-max_width = 146
+# 182 cells wide, so 127 is 70% of it: 30% of the width as margins, about 27 cells each side.
+max_width = 127
+
+# Colours: the Gruvbox palette Omarchy and Herdr use, softer than the default github-dark
+# (see themes/gruvbox-soft.css, relative to this folder). Light terminals keep GitHub's light.
+theme = "light:github-light,dark:themes/gruvbox-soft.css"
 
 # The starting text size, as a multiple of the terminal's font (local patch, see
 # ~/.config/herdr-app/mods/md-view/mddog-zoom.patch). 1.4 keeps lines near 140 characters

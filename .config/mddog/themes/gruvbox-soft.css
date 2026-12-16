@@ -1,0 +1,63 @@
+/* Gruvbox soft: GitHub's dark layout and type, in the Gruvbox Material palette Omarchy and
+   Herdr draw with (~/.config/herdr-app/themes/omarchy.json), so the page sits in the window
+   instead of glowing in it. Beige #d4be98 on #282828 is about half the contrast of
+   github-dark's #f0f6fc on #0d1117. Tokens left out come from github-dark. */
+:root {
+  --mddog-base: github-dark;
+
+  /* The terminal chrome */
+  --mddog-bg: #282828;
+  --mddog-fg: #d4be98;
+  --mddog-fg-muted: #a89984;
+  --mddog-fg-bright: #ddc7a1;
+  --mddog-selection-bg: #45403d;
+  --mddog-bar-bg: #32302f;
+  --mddog-border: #45403d;
+  --mddog-skeleton: #32302f;
+
+  /* The page */
+  --mddog-text: #d4be98;
+  --mddog-text-muted: #a89984;
+  --mddog-heading: #ddc7a1;
+  --mddog-link: #7daea3;
+  --mddog-accent: #7daea3;
+  --mddog-code-bg: #32302f;
+  --mddog-pre-bg: #32302f;
+  --mddog-alt-bg: #2c2a29;
+  --mddog-rule: #45403d;
+  --mddog-mark-bg: #4f422e;
+  --mddog-match-bg: #d8a657;
+  --mddog-match-current-bg: #e78a4e;
+  --mddog-match-fg: #282828;
+  --mddog-match-current-fg: #282828;
+  --mddog-hint-bg: #d8a657;
+  --mddog-hint-bg-end: #e78a4e;
+  --mddog-hint-border: #a96b2c;
+  --mddog-hint-fg: #282828;
+  --mddog-hint-fg-typed: #7c6f64;
+  --mddog-text-selection: #45403d;
+  --mddog-alert-note: #7daea3;
+  --mddog-alert-tip: #a9b665;
+  --mddog-alert-important: #d3869b;
+  --mddog-alert-warning: #d8a657;
+  --mddog-alert-caution: #ea6962;
+  --mddog-alert-note-bar: #7daea3;
+  --mddog-alert-tip-bar: #a9b665;
+  --mddog-alert-important-bar: #d3869b;
+  --mddog-alert-warning-bar: #d8a657;
+  --mddog-alert-caution-bar: #ea6962;
+  --mddog-diff-add-bg: #34381b;
+  --mddog-diff-del-bg: #402120;
+  --mddog-button-bg: #32302f;
+
+  /* Code */
+  --mddog-pl-comment: #928374;
+  --mddog-pl-keyword: #ea6962;
+  --mddog-pl-string: #a9b665;
+  --mddog-pl-constant: #d3869b;
+  --mddog-pl-entity: #d8a657;
+  --mddog-pl-inserted: #a9b665;
+  --mddog-pl-deleted: #ea6962;
+  --mddog-pl-variable: #7daea3;
+  --mddog-pl-tag: #89b482;
+}
