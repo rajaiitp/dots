@@ -1,7 +1,7 @@
 From e3cad8579b298607f408ffbd1e71a962c3309613 Mon Sep 17 00:00:00 2001
 From: Raja Selvarajan <rajaiitp@gmail.com>
 Date: Wed, 16 Dec 2026 14:35:36 +0530
-Subject: [PATCH] Zoom keys and a zoom setting: bigger text in one view
+Subject: [PATCH 1/2] Zoom keys and a zoom setting: bigger text in one view
 
 The page scale follows the terminal font, which in a multiplexer such as
 Herdr is shared by every tab. This adds a reader zoom on top of it:
@@ -213,6 +213,138 @@ index a70e404..3a135c2 100644
  | `theme_picker` | `T` |
  | `reload` | `r` |
  | `help` | `?` |
+-- 
+2.56.1
+
+
+From 1c2d70bcf961fdd2e0222bc786fac2c66b55d91d Mon Sep 17 00:00:00 2001
+From: raja_selvarajan <rajaiitp@gmail.com>
+Date: Wed, 16 Dec 2026 16:48:48 +0530
+Subject: [PATCH 2/2] Theme cycling: . and , step through the picker's themes
+ and save the pick in config.toml
+
+---
+ config.example.toml             |  2 +-
+ src/viewer/app.rs               |  4 ++++
+ src/viewer/keys.rs              |  6 ++++++
+ src/viewer/view.rs              | 25 +++++++++++++++++++++++++
+ website/content/docs/config.mdx |  2 ++
+ 5 files changed, 38 insertions(+), 1 deletion(-)
+
+diff --git a/config.example.toml b/config.example.toml
+index 36e5bb3..d1be7ce 100644
+--- a/config.example.toml
++++ b/config.example.toml
+@@ -92,6 +92,6 @@ show_by_default = true
+ # Commands: line_down, line_up, half_down, half_up, screen_down, screen_up, top, bottom,
+ # scroll_left, scroll_right, back, find, next_match, prev_match, toggle_toc, next_section,
+ # prev_section, toc_down, toc_up, file_picker, edit, copy_source, link_labels, toggle_wrap, toggle_gutter,
+-# zoom_in, zoom_out, zoom_reset, theme_picker, reload, help, quit.
++# zoom_in, zoom_out, zoom_reset, theme_picker, theme_next, theme_prev, reload, help, quit.
+ # [keys]
+ # screen_up = ["PgUp", "Ctrl-b", "b"]
+diff --git a/src/viewer/app.rs b/src/viewer/app.rs
+index bb5b973..e3974bc 100644
+--- a/src/viewer/app.rs
++++ b/src/viewer/app.rs
+@@ -178,6 +178,8 @@ pub enum Action {
+     Reload,
+     /// Bigger (1) or smaller (-1) text in this view, or (0) the config's zoom again.
+     Zoom(i32),
++    /// The next (1) or previous (-1) theme in the picker's list, saved as the config's theme.
++    CycleTheme(i32),
+ }
+ 
+ #[derive(Default)]
+@@ -756,6 +758,8 @@ impl App {
+             Cmd::FilePicker => vec![Action::Browse],
+             Cmd::ThemePicker => vec![Action::OpenThemes],
+             Cmd::Reload => vec![Action::Reload],
++            Cmd::ThemeNext => vec![Action::CycleTheme(1)],
++            Cmd::ThemePrev => vec![Action::CycleTheme(-1)],
+             Cmd::ZoomIn => vec![Action::Zoom(1)],
+             Cmd::ZoomOut => vec![Action::Zoom(-1)],
+             Cmd::ZoomReset => vec![Action::Zoom(0)],
+diff --git a/src/viewer/keys.rs b/src/viewer/keys.rs
+index 4b8c919..f62175f 100644
+--- a/src/viewer/keys.rs
++++ b/src/viewer/keys.rs
+@@ -39,6 +39,8 @@ pub enum Cmd {
+     ZoomOut,
+     ZoomReset,
+     ThemePicker,
++    ThemeNext,
++    ThemePrev,
+     Reload,
+     Help,
+     Quit,
+@@ -74,6 +76,8 @@ const ALL: &[(Cmd, &str, &[&str])] = &[
+     (Cmd::ZoomOut, "zoom_out", &["-"]),
+     (Cmd::ZoomReset, "zoom_reset", &["z"]),
+     (Cmd::ThemePicker, "theme_picker", &["T"]),
++    (Cmd::ThemeNext, "theme_next", &["."]),
++    (Cmd::ThemePrev, "theme_prev", &[","]),
+     (Cmd::Reload, "reload", &["r"]),
+     (Cmd::Help, "help", &["?"]),
+     (Cmd::Quit, "quit", &["q"]),
+@@ -375,6 +379,8 @@ pub const SECTIONS: &[Section] = &[
+             cmd(Cmd::ZoomOut, &[], "Smaller text, in this view only"),
+             cmd(Cmd::ZoomReset, &[], "Text size back to the config's zoom"),
+             cmd(Cmd::ThemePicker, &[], "Theme picker"),
++            cmd(Cmd::ThemeNext, &[], "Next theme, saved as the config's theme"),
++            cmd(Cmd::ThemePrev, &[], "Previous theme, saved as the config's theme"),
+             cmd(Cmd::Reload, &[], "Reload the config and theme files"),
+             cmd(Cmd::Help, &[], "Show or hide this list"),
+             row(&["Ctrl-z"], "Pause from anywhere, fg to resume"),
+diff --git a/src/viewer/view.rs b/src/viewer/view.rs
+index e17a7b9..b90bb38 100644
+--- a/src/viewer/view.rs
++++ b/src/viewer/view.rs
+@@ -1158,6 +1158,31 @@ impl Viewer {
+                 self.notify(&note);
+                 false
+             }
++            Action::CycleTheme(step) => {
++                // The picker's list and its Enter: show the theme, adopt it, save it in config.toml.
++                if self.app.themes.is_some() {
++                    return false;
++                }
++                let choices = config::choices();
++                if choices.len() < 2 {
++                    self.notify("Only one theme to choose from");
++                    return false;
++                }
++                let at = current_choice(&choices, self.shown.follows(), self.shown.theme());
++                let next = (at as i64 + step as i64).rem_euclid(choices.len() as i64) as usize;
++                let chosen = &choices[next];
++                self.shown.show(Some(chosen.theme(self.shown.is_dark())));
++                let note = match config::themes_of(chosen) {
++                    Ok(themes) => {
++                        self.shown.adopt(themes);
++                        config::save(chosen).map(|_| format!("Theme {} of {}: {}", next + 1, choices.len(), chosen.label())).unwrap_or_else(|e| e)
++                    }
++                    Err(e) => e,
++                };
++                self.refit();
++                self.notify(&note);
++                false
++            }
+             Action::Browse => {
+                 let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+                 let from = if self.stdin { cwd.clone() } else { self.base() };
+diff --git a/website/content/docs/config.mdx b/website/content/docs/config.mdx
+index 3a135c2..db89542 100644
+--- a/website/content/docs/config.mdx
++++ b/website/content/docs/config.mdx
+@@ -260,6 +260,8 @@ When writing custom keys, note that letters are case-sensitive, so `b` and `B` a
+ | `zoom_out` | `-` |
+ | `zoom_reset` | `z` |
+ | `theme_picker` | `T` |
++| `theme_next` | `.` |
++| `theme_prev` | `,` |
+ | `reload` | `r` |
+ | `help` | `?` |
+ | `quit` | `q` |
 -- 
 2.56.1
 

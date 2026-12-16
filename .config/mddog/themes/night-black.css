@@ -1,0 +1,22 @@
+/* Pure black: true black for OLED, dimmed grey text (Moon+ 'Night 2' feel). Tokens left out come from github-dark. */
+:root {
+  --mddog-base: github-dark;
+  --mddog-bg: #000000;
+  --mddog-fg: #b0b0b0;
+  --mddog-fg-muted: #7a7a7a;
+  --mddog-fg-bright: #cfcfcf;
+  --mddog-selection-bg: #2a2a2a;
+  --mddog-bar-bg: #0a0a0a;
+  --mddog-border: #2a2a2a;
+  --mddog-skeleton: #141414;
+  --mddog-text: #b0b0b0;
+  --mddog-text-muted: #7a7a7a;
+  --mddog-heading: #cfcfcf;
+  --mddog-link: #6f9fd0;
+  --mddog-accent: #4f7fb0;
+  --mddog-code-bg: #111111;
+  --mddog-pre-bg: #0e0e0e;
+  --mddog-alt-bg: #0e0e0e;
+  --mddog-rule: #2a2a2a;
+  --mddog-text-selection: #2a3a4a;
+}

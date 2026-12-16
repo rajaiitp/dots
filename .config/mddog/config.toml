@@ -8,6 +8,10 @@ max_width = 127
 
 # Colours: the Gruvbox palette Omarchy and Herdr use, softer than the default github-dark
 # (see themes/gruvbox-soft.css, relative to this folder). Light terminals keep GitHub's light.
+# In a viewer, . and , step through every theme (built-ins, then the files in themes/:
+# day-paper, green-eyecare, gruvbox-soft, night-black, night-grey, sepia) and save the pick
+# here, as Enter in the T picker does (local patch, mddog-zoom.patch). A saved pick replaces
+# this light/dark pair with one theme; put the pair back by hand to follow the appearance again.
 theme = "light:github-light,dark:themes/gruvbox-soft.css"
 
 # The starting text size, as a multiple of the terminal's font (local patch, see

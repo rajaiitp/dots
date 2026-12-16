@@ -1,0 +1,22 @@
+/* Day: warm off-white paper, not pure white, with near-black ink (Moon+ 'Day 2' feel). Tokens left out come from github-light. */
+:root {
+  --mddog-base: github-light;
+  --mddog-bg: #fbf8f1;
+  --mddog-fg: #2b2b2b;
+  --mddog-fg-muted: #6b665c;
+  --mddog-fg-bright: #1a1a1a;
+  --mddog-selection-bg: #e9e2d2;
+  --mddog-bar-bg: #f1ecdf;
+  --mddog-border: #ddd5c2;
+  --mddog-skeleton: #eee8d9;
+  --mddog-text: #2b2b2b;
+  --mddog-text-muted: #6b665c;
+  --mddog-heading: #1a1a1a;
+  --mddog-link: #2a5d8f;
+  --mddog-accent: #2a5d8f;
+  --mddog-code-bg: #f1ecdf;
+  --mddog-pre-bg: #f3eee2;
+  --mddog-alt-bg: #f3eee2;
+  --mddog-rule: #ddd5c2;
+  --mddog-text-selection: #d9ead3;
+}

@@ -1,0 +1,23 @@
+/* Sepia: the Kindle/iBooks reading tone, brown ink on cream. Tokens left out come from github-light. */
+:root {
+  --mddog-base: github-light;
+  --mddog-bg: #f4ecd8;
+  --mddog-fg: #5b4636;
+  --mddog-fg-muted: #8a7560;
+  --mddog-fg-bright: #3e2f22;
+  --mddog-selection-bg: #e6dbc0;
+  --mddog-bar-bg: #ece2c8;
+  --mddog-border: #d6c9a8;
+  --mddog-skeleton: #e9dfc5;
+  --mddog-text: #5b4636;
+  --mddog-text-muted: #8a7560;
+  --mddog-heading: #3e2f22;
+  --mddog-link: #8a5a2b;
+  --mddog-accent: #8a5a2b;
+  --mddog-code-bg: #ece2c8;
+  --mddog-pre-bg: #eee5cd;
+  --mddog-alt-bg: #eee5cd;
+  --mddog-rule: #d6c9a8;
+  --mddog-text-selection: #dccfae;
+  --mddog-mark-bg: #e8d28a;
+}

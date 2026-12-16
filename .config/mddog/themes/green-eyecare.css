@@ -1,0 +1,22 @@
+/* Green: the pale-green 'eye protection' page common in Chinese readers and Moon+. Tokens left out come from github-light. */
+:root {
+  --mddog-base: github-light;
+  --mddog-bg: #cfe8cf;
+  --mddog-fg: #1f2f1f;
+  --mddog-fg-muted: #4f6b4f;
+  --mddog-fg-bright: #102010;
+  --mddog-selection-bg: #b9d8b9;
+  --mddog-bar-bg: #c2dfc2;
+  --mddog-border: #a9c9a9;
+  --mddog-skeleton: #bcdabc;
+  --mddog-text: #1f2f1f;
+  --mddog-text-muted: #4f6b4f;
+  --mddog-heading: #102010;
+  --mddog-link: #1f5f8f;
+  --mddog-accent: #1f5f8f;
+  --mddog-code-bg: #c2dfc2;
+  --mddog-pre-bg: #c6e1c6;
+  --mddog-alt-bg: #c6e1c6;
+  --mddog-rule: #a9c9a9;
+  --mddog-text-selection: #a9d3a9;
+}

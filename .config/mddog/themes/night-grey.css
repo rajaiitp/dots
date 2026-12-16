@@ -1,0 +1,22 @@
+/* Night: dark grey, not black, with light-grey text (Moon+ 'Night' feel; lower contrast than github-dark). Tokens left out come from github-dark. */
+:root {
+  --mddog-base: github-dark;
+  --mddog-bg: #1e1e1e;
+  --mddog-fg: #bdbdbd;
+  --mddog-fg-muted: #8a8a8a;
+  --mddog-fg-bright: #d6d6d6;
+  --mddog-selection-bg: #3a3a3a;
+  --mddog-bar-bg: #262626;
+  --mddog-border: #3a3a3a;
+  --mddog-skeleton: #2a2a2a;
+  --mddog-text: #bdbdbd;
+  --mddog-text-muted: #8a8a8a;
+  --mddog-heading: #d6d6d6;
+  --mddog-link: #7fa9d8;
+  --mddog-accent: #5f8fc4;
+  --mddog-code-bg: #262626;
+  --mddog-pre-bg: #242424;
+  --mddog-alt-bg: #242424;
+  --mddog-rule: #3a3a3a;
+  --mddog-text-selection: #3a4a5a;
+}
