@@ -1,31 +1,14 @@
 {
-  "version": 1,
-  "idle": {
-    "screensaver": 86400,
-    "lock": 300
-  },
   "bar": {
-    "position": "top",
-    "transparent": false,
+    "background": "none",
     "centerAnchor": "",
+    "id": "raja.bar",
     "layout": {
-      "left": [
-        {
-          "id": "raja.workspaces"
-        },
-        {
-          "id": "omarchy.spacer",
-          "size": 10
-        },
-        {
-          "id": "raja.cpu-stats"
-        }
-      ],
       "center": [
         {
-          "id": "omarchy.clock",
           "format": "ddd d MMM HH:mm",
           "formatAlt": "d MMMM 'W'ww yyyy",
+          "id": "omarchy.clock",
           "verticalFormat": "HH\n—\nmm"
         },
         {
@@ -69,6 +52,20 @@
           "showPercentage": true
         }
       ],
+      "centerBegin": [],
+      "centerEnd": [],
+      "left": [
+        {
+          "id": "raja.workspaces"
+        },
+        {
+          "id": "omarchy.spacer",
+          "size": 10
+        },
+        {
+          "id": "raja.cpu-stats"
+        }
+      ],
       "right": [
         {
           "id": "omarchy.menu"
@@ -77,18 +74,17 @@
           "id": "omarchy.system-update"
         },
         {
-          "id": "raja.tray",
           "alwaysExpanded": false,
-          "passiveDrawerOnly": true,
           "hidden": [
             "Fcitx"
-          ]
+          ],
+          "id": "raja.tray",
+          "passiveDrawerOnly": true
         },
         {
-          "id": "raja.indicators",
           "alwaysShow": false,
+          "id": "raja.indicators",
           "items": [
-            "Dictation",
             "Dnd",
             "StayAwake"
           ]
@@ -103,17 +99,35 @@
           "id": "raja.network"
         },
         {
+          "id": "omarchy.mv7plus"
+        },
+        {
           "id": "omarchy.audio"
         },
         {
           "id": "raja.monitor"
         }
       ],
-      "centerBegin": [],
-      "centerEnd": [],
       "tray": []
     },
-    "id": "raja.bar"
+    "position": "top"
   },
-  "plugins": []
+  "dock": {
+    "pinned": [
+      "folio",
+      "omarchy-browser",
+      "omarchy-terminal",
+      "omarchy-agent",
+      "omacalc",
+      "omawrite",
+      "cliamp"
+    ],
+    "visibility": "hidden"
+  },
+  "idle": {
+    "lock": 300,
+    "screensaver": 86400
+  },
+  "plugins": [],
+  "version": 1
 }
