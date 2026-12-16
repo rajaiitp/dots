@@ -4,9 +4,12 @@
 // Enter opens the file in a new terminal tab running mddog (`mdd`, ~/.local/bin), which
 // draws the page with real fonts, math, figures and tables through Herdr's Kitty graphics,
 // and redraws when the file is saved. (Annotate, Ctrl+Shift+A then m, reviews it as text.)
-// mdd is a local build of mddog 1.15.2 with mddog-zoom.patch (here): + or = and - size the
-// text in that tab only, z resets, and `zoom` in ~/.config/mddog/config.toml sets the start.
-// To rebuild: clone qu8n/mddog at the release tag, `git am` the patch, cargo build --release.
+// mdd is a local build of mddog 1.15.2 with mddog-zoom.patch (here, two commits): + or = and -
+// size the text in that tab only, z resets, `zoom` in ~/.config/mddog/config.toml sets the start;
+// and . or , step through the themes (built-ins, then ~/.config/mddog/themes/*.css) and save
+// the pick in config.toml, as Enter in the T picker does.
+// To rebuild: clone qu8n/mddog at the release tag, `git am` the patch, cargo build --release,
+// copy target/release/mdd to ~/.local/opt/mddog-<version>/ and point ~/.local/bin/mdd at it.
 // Type to filter · ↑/↓ (ctrl+n/p) to move · Enter to open · Esc to close.
 
 import { View, div, svg } from "gpui-kit";
