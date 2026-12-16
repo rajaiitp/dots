@@ -9,7 +9,9 @@
 // and . or , step through the themes (built-ins, then ~/.config/mddog/themes/*.css) and save
 // the pick in config.toml, as Enter in the T picker does.
 // To rebuild: clone qu8n/mddog at the release tag, `git am` the patch, cargo build --release,
-// copy target/release/mdd to ~/.local/opt/mddog-<version>/ and point ~/.local/bin/mdd at it.
+// copy target/release/mdd to ~/.local/opt/mddog-<version>/ and point the exec line of the wrapper
+// ~/.local/bin/mdd at it. The wrapper sets TERM_PROGRAM=herdr inside Herdr (herdr-core says it is
+// Ghostty), which turns on mddog's Herdr mode: no flicker while highlighting, 56 MB image cap.
 // Type to filter · ↑/↓ (ctrl+n/p) to move · Enter to open · Esc to close.
 
 import { View, div, svg } from "gpui-kit";
