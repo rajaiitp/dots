@@ -1,7 +1,7 @@
 // Find a markdown file in the focused terminal's repo (else its folder) and open it in
 // plannotator-tui for review, in a new tab named after the file (annotate's bin/annotate-tab);
-// Send goes to that terminal's agent. Ctrl+Shift+M (keys.json:
-// "mod.open:md-picker"), or `m` in the Annotate menu. Most recently changed files come first
+// Send goes to that terminal's agent. Opened with `m` in the Annotate menu (Ctrl+Shift+A);
+// Ctrl+Shift+M now reads Markdown in mddog (md-view). Most recently changed files come first
 // until you type; then a fuzzy match on the path, file names first.
 // Type to filter · ↑/↓ (ctrl+n/p) to move · Enter to review · Esc to close.
 

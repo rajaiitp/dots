@@ -1,0 +1,11 @@
+# mddog (mdd) settings. Every key not set here keeps mddog's default (see
+# ~/.local/src/mddog/config.example.toml). Papers open in mddog from Ctrl+Shift+M in Herdr.
+
+# The page's widest width, in terminal cells (default 100). A Herdr tab is about 200
+# cells wide, so 170 leaves thin margins.
+max_width = 170
+
+# The starting text size, as a multiple of the terminal's font (local patch, see
+# ~/.config/herdr-app/mods/md-view/mddog-zoom.patch). 1.4 keeps lines near 140 characters
+# at max_width 170. In a tab, + or = and - change it, and z comes back to this.
+zoom = 1.4

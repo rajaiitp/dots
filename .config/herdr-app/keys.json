@@ -51,7 +51,7 @@
     "ctrl-shift-k": "mod.open:picker",
     "ctrl-shift-p": "app.palette",
     "ctrl-shift-a": "mod.open:annotate",
-    "ctrl-shift-m": "mod.open:md-picker",
+    "ctrl-shift-m": "mod.open:md-view",
     "ctrl-,": "app.settings",
     "ctrl-shift-o": "pane.split:right",
     "ctrl-shift-e": "pane.split:down",
@@ -61,7 +61,6 @@
     "ctrl-shift-l": "layout.switch",
     "f2": "tab.rename",
     "shift-f2": "space.rename",
-    "ctrl-shift-q": "mod.open:qmd-picker",
     "ctrl-shift-u": {
       "command": "tab.new",
       "args": {

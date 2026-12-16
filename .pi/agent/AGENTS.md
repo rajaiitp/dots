@@ -22,27 +22,42 @@ changes the picture.
   steps.
 - Keep it short and current. History lives in git.
 
-### Research publication: Quarto manuscript in `paper/` (`.qmd`)
+### Research publication: Markdown paper in `paper/`
 
 The publication-style document: abstract, introduction, methods, results,
-discussion and limitations, with figures, tables and citations.
+discussion and limitations, with figures, tables and citations. It is plain
+Markdown that a script writes from the result files. Don't use Quarto or
+`.qmd` files.
 
-- Every number comes from a result file through inline code, such as
-  `` `{python} results["pod_30"]` ``. Every figure comes from a code cell or
-  a script that reads the result files.
-- Number figures and tables with `@fig-`/`@tbl-` cross-references, never by
-  hand.
+- Write the text in `paper/template.md`. Put every number there as a named
+  placeholder, such as `{{ pod_30 }}`, never as a typed value.
+- `paper/build.py` reads the result files and fills the placeholders. Use
+  Jinja2 with `StrictUndefined`, so a missing value stops the build. The
+  script also draws every figure into `paper/figures/` (SVG or PNG) and
+  writes `paper/paper.md`. Never edit `paper.md` by hand; its first line
+  says it is generated.
+- The build script numbers figures and tables. The template refers to them
+  by label, such as `{{ ref.fig_error }}`, never by a typed number. Write
+  each caption as its own line: below a figure, above a table.
+- Cite with keys such as `[@gneiting2007]`. The build script resolves them
+  from `paper/references.bib` and writes the reference list (pandoc's
+  `--citeproc` can do this).
+- Write math as `$...$` inline and `$$...$$` on its own lines.
+- Commit the template, the script, `paper.md` and the figures. The paper
+  then reads without a build, and git shows what changed.
 - Update it only when a milestone brings a noteworthy improvement that holds
   under the project's evaluation standard. Routine progress goes in the
   tracker only.
-- On each update: render it with `quarto render` and make sure both the HTML
-  and the PDF (`typst`) formats build without errors. Add a short "Changes
-  since the previous version" note that says why the milestone qualifies.
-  Propose a git tag `paper-vN`; tag only when the user agrees.
-- Quarto runs Python with Jupyter: render with the project's interpreter
-  (`QUARTO_PYTHON=.venv/bin/python`), which needs `jupyter` installed.
-- Raja reads a `.qmd` through Quarto's live HTML preview (Ctrl+Shift+Q in
-  Herdr), so the HTML format has to keep building.
+- On each update: run the build and check that it finishes without errors
+  and leaves no `{{` in `paper.md`. Add a short "Changes since the previous
+  version" note that says why the milestone qualifies. Propose a git tag
+  `paper-vN`; tag only when the user agrees.
+- Make a PDF only when Raja asks, from `paper.md` (for example with pandoc
+  and Typst).
+- Raja reads `paper.md` in mddog (`mdd`), in a Herdr tab (Ctrl+Shift+M). It
+  draws math, figures and tables and redraws on every save. It doesn't show
+  image alt text, hence the caption lines. Use only what it draws: `$…$`
+  and `$$…$$` math, GFM tables, images on their own line.
 
 ## Writing
 

@@ -1,0 +1,218 @@
+From e3cad8579b298607f408ffbd1e71a962c3309613 Mon Sep 17 00:00:00 2001
+From: Raja Selvarajan <rajaiitp@gmail.com>
+Date: Wed, 16 Dec 2026 14:35:36 +0530
+Subject: [PATCH] Zoom keys and a zoom setting: bigger text in one view
+
+The page scale follows the terminal font, which in a multiplexer such as
+Herdr is shared by every tab. This adds a reader zoom on top of it:
+
+- zoom (config, default 1.0, kept between 0.5 and 3): the starting size.
+- + or = and - (zoom_in, zoom_out): 10% steps in this view only.
+- z (zoom_reset): back to the config value.
+
+A step lays the page out again as a font zoom does, keeping the place,
+and the status row names the new size.
+---
+ config.example.toml             |  6 +++++-
+ src/config.rs                   | 16 ++++++++++++++++
+ src/viewer/app.rs               |  5 +++++
+ src/viewer/keys.rs              |  9 +++++++++
+ src/viewer/view.rs              | 23 +++++++++++++++++++++--
+ website/content/docs/config.mdx |  3 +++
+ 6 files changed, 59 insertions(+), 3 deletions(-)
+
+diff --git a/config.example.toml b/config.example.toml
+index 74d8395..36e5bb3 100644
+--- a/config.example.toml
++++ b/config.example.toml
+@@ -47,6 +47,10 @@ open_links = "auto"
+ # (700 px, about 85 to 90 characters). Use 20 or more, or a large number such as 10000 for no cap.
+ max_width = 100
+ 
++# The text size, as a multiple of what the terminal's font gives, from 0.5 to 3. While you read,
++# + (or =) and - change it in steps of 10% in that view only, and z puts this value back.
++zoom = 1.0
++
+ # The window title, which terminals show on the tab. {file} is the open file's name, and the file list shows "mddog".
+ # On quit, mddog puts the old title back. Some terminals, like Rex, show their own tab name instead.
+ # Set "" to leave the title alone, for tools that read the shell's title.
+@@ -88,6 +92,6 @@ show_by_default = true
+ # Commands: line_down, line_up, half_down, half_up, screen_down, screen_up, top, bottom,
+ # scroll_left, scroll_right, back, find, next_match, prev_match, toggle_toc, next_section,
+ # prev_section, toc_down, toc_up, file_picker, edit, copy_source, link_labels, toggle_wrap, toggle_gutter,
+-# theme_picker, reload, help, quit.
++# zoom_in, zoom_out, zoom_reset, theme_picker, reload, help, quit.
+ # [keys]
+ # screen_up = ["PgUp", "Ctrl-b", "b"]
+diff --git a/src/config.rs b/src/config.rs
+index 423a55e..af3bae8 100644
+--- a/src/config.rs
++++ b/src/config.rs
+@@ -20,6 +20,8 @@ pub struct Config {
+     #[serde(deserialize_with = "callouts_or_default")]
+     pub callouts: Callouts,
+     pub max_width: MaxWidth,
++    /// The text size, as a multiple of what the terminal's font gives. See `zoom_factor`.
++    pub zoom: f64,
+     #[serde(deserialize_with = "open_links_or_default")]
+     pub open_links: OpenLinks,
+     /// The terminal's click that opens a link, named in hints. None takes the terminal's default.
+@@ -56,6 +58,7 @@ impl Default for Config {
+             open_links: OpenLinks::Auto,
+             link_click: None,
+             max_width: MaxWidth(100),
++            zoom: 1.0,
+             file_list: FileList::default(),
+             open_command: default_open_command(),
+             window_title: "{file}".into(),
+@@ -77,7 +80,20 @@ pub struct FileList {
+     pub extensions: Vec<String>,
+ }
+ 
++/// The smallest and largest text size, as a multiple of what the terminal's font gives.
++pub const ZOOM_RANGE: (f64, f64) = (0.5, 3.0);
++
++/// A text size in `ZOOM_RANGE`, rounded to whole percent so that steps don't drift.
++pub fn clamp_zoom(z: f64) -> f64 {
++    if z.is_finite() { (z.clamp(ZOOM_RANGE.0, ZOOM_RANGE.1) * 100.0).round() / 100.0 } else { 1.0 }
++}
++
+ impl Config {
++    /// The `zoom` key, kept in `ZOOM_RANGE`.
++    pub fn zoom_factor(&self) -> f64 {
++        clamp_zoom(self.zoom)
++    }
++
+     pub fn sets_title(&self) -> bool {
+         !self.window_title.is_empty()
+     }
+diff --git a/src/viewer/app.rs b/src/viewer/app.rs
+index cadaa08..bb5b973 100644
+--- a/src/viewer/app.rs
++++ b/src/viewer/app.rs
+@@ -176,6 +176,8 @@ pub enum Action {
+     EndLabels,
+     Follow(usize),
+     Reload,
++    /// Bigger (1) or smaller (-1) text in this view, or (0) the config's zoom again.
++    Zoom(i32),
+ }
+ 
+ #[derive(Default)]
+@@ -754,6 +756,9 @@ impl App {
+             Cmd::FilePicker => vec![Action::Browse],
+             Cmd::ThemePicker => vec![Action::OpenThemes],
+             Cmd::Reload => vec![Action::Reload],
++            Cmd::ZoomIn => vec![Action::Zoom(1)],
++            Cmd::ZoomOut => vec![Action::Zoom(-1)],
++            Cmd::ZoomReset => vec![Action::Zoom(0)],
+             Cmd::ToggleToc if !has_toc => vec![Action::Notice("This file has no headings".into())],
+             Cmd::ToggleToc => {
+                 self.toc_visible = !self.toc_visible;
+diff --git a/src/viewer/keys.rs b/src/viewer/keys.rs
+index 0bcbaf2..4b8c919 100644
+--- a/src/viewer/keys.rs
++++ b/src/viewer/keys.rs
+@@ -35,6 +35,9 @@ pub enum Cmd {
+     LinkLabels,
+     ToggleWrap,
+     ToggleGutter,
++    ZoomIn,
++    ZoomOut,
++    ZoomReset,
+     ThemePicker,
+     Reload,
+     Help,
+@@ -67,6 +70,9 @@ const ALL: &[(Cmd, &str, &[&str])] = &[
+     (Cmd::LinkLabels, "link_labels", &["f"]),
+     (Cmd::ToggleWrap, "toggle_wrap", &["w"]),
+     (Cmd::ToggleGutter, "toggle_gutter", &["L"]),
++    (Cmd::ZoomIn, "zoom_in", &["+", "="]),
++    (Cmd::ZoomOut, "zoom_out", &["-"]),
++    (Cmd::ZoomReset, "zoom_reset", &["z"]),
+     (Cmd::ThemePicker, "theme_picker", &["T"]),
+     (Cmd::Reload, "reload", &["r"]),
+     (Cmd::Help, "help", &["?"]),
+@@ -365,6 +371,9 @@ pub const SECTIONS: &[Section] = &[
+             cmd(Cmd::LinkLabels, &[], "Activate this then type a label to 'click' on a link or button on the page without using your mouse"),
+             cmd(Cmd::ToggleWrap, &[], "Wrap long code lines"),
+             cmd(Cmd::ToggleGutter, &[], "Show or hide source line numbers"),
++            cmd(Cmd::ZoomIn, &[], "Bigger text, in this view only"),
++            cmd(Cmd::ZoomOut, &[], "Smaller text, in this view only"),
++            cmd(Cmd::ZoomReset, &[], "Text size back to the config's zoom"),
+             cmd(Cmd::ThemePicker, &[], "Theme picker"),
+             cmd(Cmd::Reload, &[], "Reload the config and theme files"),
+             cmd(Cmd::Help, &[], "Show or hide this list"),
+diff --git a/src/viewer/view.rs b/src/viewer/view.rs
+index b60613a..e17a7b9 100644
+--- a/src/viewer/view.rs
++++ b/src/viewer/view.rs
+@@ -285,8 +285,12 @@ pub struct Viewer {
+     tx: Sender<Event>,
+     paused: Arc<AtomicBool>,
+     probe: Probe,
+-    /// Device pixels per CSS pixel on the page: the display's scale times the font zoom (see `page_scale`).
++    /// Device pixels per CSS pixel on the page: the display's scale times the font zoom (see `page_scale`),
++    /// times `zoom`.
+     scale: f64,
++    /// The reader's own text size in this view, a multiple of what the terminal's font gives: the config's
++    /// `zoom` at startup, then changed with the zoom keys.
++    zoom: f64,
+     /// The display's backing scale, which the cell size guesses need.
+     display: f64,
+     /// The terminal's size at startup, whose cell height is the page's zoom of 1.
+@@ -529,6 +533,7 @@ fn start(file: PathBuf, stdin: bool, list: Option<PathBuf>) -> i32 {
+         paused,
+         probe,
+         scale,
++        zoom: config::get().zoom_factor(),
+         display,
+         start: size,
+         cell_w,
+@@ -1013,6 +1018,20 @@ impl Viewer {
+                 self.relayout();
+                 false
+             }
++            Action::Zoom(step) => {
++                // Steps of 10%, laid out again as a font zoom is, keeping the place.
++                let z = if step == 0 { config::get().zoom_factor() } else { config::clamp_zoom(self.zoom + 0.1 * f64::from(step)) };
++                if (z - self.zoom).abs() < 1e-6 {
++                    self.notify(&format!("Text size {:.0}%, the {}", z * 100.0, if step == 0 { "config's zoom" } else { "limit" }));
++                    return false;
++                }
++                self.zoom = z;
++                if !self.resize_in_place() {
++                    self.rerender_keep();
++                }
++                self.notify(&format!("Text size {:.0}%", z * 100.0));
++                false
++            }
+             Action::ScrollView(cells) => {
+                 let (top, height) = self.view_css();
+                 let bottom = top + height;
+@@ -1844,7 +1863,7 @@ impl Viewer {
+         }
+         (self.cell_w, self.cell_h) = live_cell_px(self.live_cell, self.size).unwrap_or_else(|| self.probe.cell_px(self.size, self.display));
+         let base = self.probe.cell_px(self.start, self.display).1;
+-        self.scale = page_scale(self.display, self.cell_h, base);
++        self.scale = page_scale(self.display, self.cell_h, base) * self.zoom;
+         if trace::enabled() {
+             let s = self.size;
+             trace::mark(&format!("size {}x{} cells, {}x{} px, cell {}x{} px, probe cell {:?}, scale {}", s.cols, s.rows, s.xpix, s.ypix, self.cell_w, self.cell_h, self.probe.cell, self.scale));
+diff --git a/website/content/docs/config.mdx b/website/content/docs/config.mdx
+index a70e404..3a135c2 100644
+--- a/website/content/docs/config.mdx
++++ b/website/content/docs/config.mdx
+@@ -256,6 +256,9 @@ When writing custom keys, note that letters are case-sensitive, so `b` and `B` a
+ | `link_labels` | `f` |
+ | `toggle_wrap` | `w` |
+ | `toggle_gutter` | `L` |
++| `zoom_in` | `+`, `=` |
++| `zoom_out` | `-` |
++| `zoom_reset` | `z` |
+ | `theme_picker` | `T` |
+ | `reload` | `r` |
+ | `help` | `?` |
+-- 
+2.56.1
+
