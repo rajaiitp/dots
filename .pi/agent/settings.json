@@ -1,4 +1,6 @@
 {
+  "collapseChangelog": true,
+  "quietStartup": true,
   "packages": [
     "npm:@eko24ive/pi-ask",
     "npm:@pi-archimedes/sudo",
@@ -18,7 +20,6 @@
   ],
   "theme": "kanagawa",
   "tuiMode": "regular",
-  "quietStartup": true,
   "powerline": {
     "welcome": false,
     "disabledSegments": [
@@ -55,5 +56,9 @@
         "reserveTokens": 600000
       }
     }
-  }
+  },
+  "extensions": [
+    "-/home/raja/dots/.pi/agent/extensions/omarchy/extensions/web-search.ts",
+    "-/home/raja/dots/.pi/agent/extensions/omarchy/extensions/web-fetch.ts"
+  ]
 }
