@@ -154,6 +154,16 @@
           "size": {
             "px": 28
           }
+        },
+        {
+          "id": "mdd-redraw",
+          "type": "block",
+          "content": {
+            "mod": "mdd-redraw"
+          },
+          "size": {
+            "px": 0
+          }
         }
       ],
       "resizable": false
