@@ -60,4 +60,7 @@
   --mddog-pl-deleted: #ea6962;
   --mddog-pl-variable: #7daea3;
   --mddog-pl-tag: #89b482;
+
+  /* Type */
+  --mddog-font-body: "Atkinson Hyperlegible", system-ui;
 }

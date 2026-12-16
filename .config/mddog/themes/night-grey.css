@@ -19,4 +19,7 @@
   --mddog-alt-bg: #242424;
   --mddog-rule: #3a3a3a;
   --mddog-text-selection: #3a4a5a;
+
+  /* Type */
+  --mddog-font-body: "Atkinson Hyperlegible", system-ui;
 }

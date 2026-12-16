@@ -20,4 +20,7 @@
   --mddog-rule: #d6c9a8;
   --mddog-text-selection: #dccfae;
   --mddog-mark-bg: #e8d28a;
+
+  /* Type */
+  --mddog-font-body: "Atkinson Hyperlegible", system-ui;
 }
