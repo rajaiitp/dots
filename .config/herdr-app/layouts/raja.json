@@ -184,7 +184,6 @@
     16
   ],
   "link_handlers": [
-    "annotate",
-    "browser"
+    "annotate"
   ]
 }
