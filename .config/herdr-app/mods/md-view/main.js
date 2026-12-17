@@ -10,9 +10,11 @@
 // the pick in config.toml, as Enter in the T picker does; and each file reopens where you left
 // it (~/.local/state/mddog/positions, saved on quit, on switching files and after 2 s still).
 // To rebuild: clone qu8n/mddog at the release tag, `git am` the patch, cargo build --release,
-// copy target/release/mdd to ~/.local/opt/mddog-<version>/ and point the exec line of the wrapper
-// ~/.local/bin/mdd at it. The wrapper sets TERM_PROGRAM=herdr inside Herdr (herdr-core says it is
-// Ghostty), which turns on mddog's Herdr mode: no flicker while highlighting, 56 MB image cap.
+// copy target/release/mdd to ~/.local/opt/mddog-<version>/ and point the bin= line of
+// mdd-wrapper.sh (here; ~/.local/bin/mdd links to it) at it. Inside Herdr the wrapper waits until
+// the window shows the tab (after a reboot herdr-core re-runs mddog before the window opens, and
+// with no window mddog can't draw) and sets TERM_PROGRAM=herdr (herdr-core says it is Ghostty),
+// which turns on mddog's Herdr mode: no flicker while highlighting, 56 MB image cap.
 // Type to filter · ↑/↓ (ctrl+n/p) to move · Enter to open · Esc to close.
 
 import { View, div, svg } from "gpui-kit";
