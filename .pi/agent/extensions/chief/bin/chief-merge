@@ -32,6 +32,13 @@ def project(cwd):
     return root, json.loads(cfg.read_text())
 
 
+def log(root, name, **entry):
+    """Append one line to state/<name> (the Chief's decisions.jsonl / messages.jsonl format)."""
+    ts = datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
+    with open(root / "state" / name, "a") as f:
+        f.write(json.dumps({"ts": ts, **entry}) + "\n")
+
+
 def dirty(where, untracked=False):
     return git("status", "--porcelain", f"--untracked-files={'normal' if untracked else 'no'}", cwd=where)
 
@@ -98,9 +105,7 @@ def tell_overlapping(root, cfg, main, before, after, merged):
         except subprocess.TimeoutExpired:
             print(f"could not reach {t['address']}")
             continue
-        with open(root / "state" / "messages.jsonl", "a") as f:
-            ts = datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
-            f.write(json.dumps({"ts": ts, "dir": "out", "peer": t["address"], "text": msg}) + "\n")
+        log(root, "messages.jsonl", dir="out", peer=t["address"], text=msg)
         print(f"told {t['address']} ({br}): {len(overlap)} shared file(s)")
 
 
@@ -130,6 +135,7 @@ def merge(branch):
             git("reset", "--hard", before, cwd=root)
         sys.exit(f"{main} failed its checks after the merge, so the merge was undone ({main} is back at {before[:9]})")
     print(f"merged {branch} into {main} at {after[:9]}")
+    log(root, "decisions.jsonl", action="merge", summary=f"{branch} into {main} at {after[:9]}")
     tell_overlapping(root, cfg, main, before, after, branch)
 
 

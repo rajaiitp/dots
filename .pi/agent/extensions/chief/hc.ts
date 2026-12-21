@@ -112,10 +112,6 @@ export class HcEventFollower {
 		this.spawn();
 	}
 
-	restart() {
-		this.child?.kill();
-	}
-
 	stop() {
 		this.stopped = true;
 		if (this.restartTimer) clearTimeout(this.restartTimer);

@@ -245,7 +245,8 @@ export class Store {
 	}
 
 	addEscalation(e: Omit<Escalation, "id" | "createdAt" | "status">): Escalation {
-		const item: Escalation = { ...e, id: this.nextId("E"), createdAt: now(), status: "open" };
+		// An FYI needs no answer, so it is born resolved and the open count means decisions waiting on Raja.
+		const item: Escalation = { ...e, id: this.nextId("E"), createdAt: now(), status: e.level === "fyi" ? "resolved" : "open" };
 		const all = this.escalations();
 		all.push(item);
 		this.writeJson("inbox.json", all);
@@ -275,6 +276,8 @@ export class Store {
 			if (e.worker) lines.push(`Worker: ${e.worker}`, "");
 			lines.push(`_${e.createdAt}_`, "");
 		}
+		const fyis = all.filter((e) => e.level === "fyi").slice(-10);
+		if (fyis.length) lines.push("## Recent FYIs (nothing to answer)", "", ...fyis.map((e) => `- ${e.id} ${e.title} _${e.createdAt.slice(0, 10)}_`), "");
 		fs.writeFileSync(this.file("inbox.md"), `${lines.join("\n")}\n`);
 	}
 

@@ -42,7 +42,7 @@ type Notice = { key: string; worker?: string; text: string };
 
 const NAME_RE = /^[a-z0-9_-]{1,32}$/;
 const HC_FROM_RE = /<hc\s+from="([^"\s]+)[^"]*"/g;
-const CHIEF_TOOLS = ["fleet", "worker_spawn", "worker_tell", "worker_read", "worker_keys", "worker_stop", "escalate", "resolve", "opportunity", "backlog"];
+const CHIEF_TOOLS = ["fleet", "worker_spawn", "worker_tell", "worker_read", "worker_stop", "escalate", "resolve", "opportunity", "backlog"];
 const READ_TOOLS = ["fleet", "worker_read"];
 const GUARD_MARK = "chief-push-guard";
 const PUSH_GUARD = `#!/bin/sh
@@ -152,7 +152,7 @@ export default function chief(pi: ExtensionAPI) {
 		const term = await hc.get(t);
 		const { k, v } = fleetKV();
 		if (term.labels?.[k] !== v) {
-			throw new Error(`${t} is not in the fleet. Only manage fleet terminals; Raja can add one with /adopt ${t}.`);
+			throw new Error(`${t} is not in the fleet; only manage fleet terminals.`);
 		}
 		if (term.state !== "live") throw new Error(`${t} has finished (${term.reason ?? "exited"}).`);
 		return term;
@@ -671,7 +671,7 @@ export default function chief(pi: ExtensionAPI) {
 			const term = await ensureMember(p.worker);
 			if (term.status?.state === "blocked") {
 				throw new Error(
-					`${label(term)} is blocked (${term.status.kind ?? "dialog"}: ${term.status.msg ?? ""}). Read it with worker_read. Answer question dialogs with worker_keys; escalate permission prompts to Raja.`,
+					`${label(term)} is blocked (${term.status.kind ?? "dialog"}: ${term.status.msg ?? ""}). Read it with worker_read, then interrupt it with worker_stop and tell it to ask with a QUESTION instead; escalate permission prompts to Raja.`,
 				);
 			}
 			let msg = p.message;
@@ -712,31 +712,6 @@ export default function chief(pi: ExtensionAPI) {
 	});
 
 	pi.registerTool({
-		name: "worker_keys",
-		label: "Worker keys",
-		description:
-			"Press keys in a worker's terminal, e.g. to pick an option in a question dialog (down, enter, esc, tab, a...). Refuses permission prompts.",
-		promptSnippet: "Press keys in a worker's interactive question dialog",
-		promptGuidelines: ["Use worker_keys only after worker_read shows exactly which keys answer the dialog."],
-		parameters: Type.Object({
-			worker: Type.String(),
-			keys: Type.Array(Type.String(), { minItems: 1, maxItems: 20 }),
-			rationale: Type.String(),
-		}),
-		async execute(_id, p, signal) {
-			act();
-			needHc();
-			const term = await ensureMember(p.worker);
-			if (term.status?.state === "blocked" && term.status.kind === "permission") {
-				throw new Error(`${label(term)} is at a permission prompt. That is Tier C: escalate to Raja.`);
-			}
-			await hc.json(["keys", term.address, ...p.keys], { signal });
-			decision("keys", `${label(term)}: ${p.keys.join(" ")}`, p.rationale, term.address);
-			return text(`Pressed ${p.keys.join(" ")} in ${label(term)}.`);
-		},
-	});
-
-	pi.registerTool({
 		name: "worker_stop",
 		label: "Stop worker",
 		description: "Interrupt a worker's current turn (keeps it alive), or kill and remove it.",
@@ -771,8 +746,8 @@ export default function chief(pi: ExtensionAPI) {
 		name: "escalate",
 		label: "Escalate",
 		description:
-			"Put a decision (or an FYI) in Raja's inbox and send him a desktop notification. Use for Tier C decisions and Tier B notices.",
-		promptSnippet: "Ask Raja for a decision, or tell him about one (inbox plus notification)",
+			"Put a decision in Raja's inbox and send him a desktop notification (Tier C), or record an FYI in the inbox with no notification and nothing to resolve (Tier B).",
+		promptSnippet: "Ask Raja for a decision (inbox plus notification), or record an FYI for him",
 		promptGuidelines: [
 			"Use escalate with level 'decision' for anything Tier C in policy.md; include options and your recommendation.",
 			"After escalate, tell the affected worker (worker_tell) to park that thread and continue with safe work.",
@@ -789,9 +764,10 @@ export default function chief(pi: ExtensionAPI) {
 			const s = act();
 			const e = s.addEscalation(p);
 			decision(`escalate-${p.level}`, `${e.id} ${p.title}`, p.recommendation, p.worker);
-			desktop(`${p.level === "decision" ? "Decision needed" : "FYI"} · ${e.id}`, `${p.title}\n${p.recommendation ? `Chief recommends: ${p.recommendation}` : ""}`, p.level === "decision");
+			if (p.level === "fyi") return text(`Recorded ${e.id} as an FYI in state/inbox.md.`, { id: e.id });
+			desktop(`Decision needed · ${e.id}`, `${p.title}\n${p.recommendation ? `Chief recommends: ${p.recommendation}` : ""}`, true);
 			renderWidget();
-			return text(`Escalated as ${e.id} (${p.level}). Raja sees it in state/inbox.md and as a notification.`, { id: e.id });
+			return text(`Escalated as ${e.id}. Raja sees it in state/inbox.md and as a notification.`, { id: e.id });
 		},
 	});
 
@@ -955,36 +931,6 @@ export default function chief(pi: ExtensionAPI) {
 			const term = await hc.get(t).catch(() => undefined);
 			const r = await pi.exec("herdr-app", ["do", "terminal.peek", JSON.stringify({ terminal: term?.address ?? t })]);
 			if (r.code !== 0) ctx.ui.notify(`peek failed: ${r.stderr || r.stdout}`, "error");
-		},
-	});
-
-	pi.registerCommand("adopt", {
-		description: "Add an existing agent terminal to the fleet: /adopt <t> [domain]",
-		handler: async (args, ctx) => {
-			if (!store) return;
-			const [t, domain = "other"] = args.trim().split(/\s+/);
-			if (!t) return ctx.ui.notify("Usage: /adopt <t> [domain]", "warning");
-			const term = await hc.get(t);
-			await hc.json(["label", term.address, cfg().fleetLabel, `chief.domain=${domain}`]);
-			store.upsertWorker(term.address, { name: term.name ?? undefined, cwd: term.cwd, domain, mission: "(adopted; ask it what it is doing)" });
-			decision("adopt", label(term), "Raja adopted it", term.address);
-			follower?.restart();
-			ctx.ui.notify(`Adopted ${label(term)}.`, "info");
-		},
-	});
-
-	pi.registerCommand("release", {
-		description: "Remove a terminal from the fleet without stopping it: /release <t>",
-		handler: async (args, ctx) => {
-			if (!store) return;
-			const t = args.trim();
-			if (!t) return ctx.ui.notify("Usage: /release <t>", "warning");
-			const term = await hc.get(t);
-			await hc.json(["label", term.address, `${fleetKV().k}=`]);
-			live.delete(term.address);
-			decision("release", label(term), "Raja released it", term.address);
-			renderWidget();
-			ctx.ui.notify(`Released ${label(term)}.`, "info");
 		},
 	});
 

@@ -11,12 +11,13 @@ Edit this file any time; the Chief re-reads it before every turn.
 - Approve reversible, local work: reading anything, running tests/builds/backtests on
   local data, creating branches or git worktrees, editing code on a non-default branch,
   writing notes and reports, read-only web research.
-- Answer a worker's interactive *question* dialog when it is about approach. Never answer
-  a *permission* dialog (see Tier C).
+- A worker stuck in a dialog: read its screen, interrupt it (`worker_stop`) and tell it to
+  ask with a QUESTION. Never answer a *permission* dialog (see Tier C).
 
 ## Tier B: the Chief decides, then tells Raja (`escalate` level "fyi")
 
-- Local commits on a work branch.
+- Local commits on a work branch; merges to local `main` with `chief-merge <branch>` (it
+  logs the merge; send no FYI for it, mention it in the next brief).
 - Dropping a line of work as low-value, or starting a new kind of mission.
 - Reprioritizing between missions listed in `missions.md`.
 - Anything that used more than ~1 hour of worker time without a result.
@@ -36,7 +37,7 @@ Edit this file any time; the Chief re-reads it before every turn.
 ## Hard limits
 
 - Never use `hc send --force` or keys to get around a permission prompt.
-- Only manage terminals in the fleet (started by the Chief or adopted by Raja).
+- Only manage terminals in the fleet (started by the Chief).
 - Never stop or restart herdr-core or herdr-app.
 - Quiet hours: none configured. (Example: "No desktop notifications 23:00–08:00; batch
   them into the morning brief.")

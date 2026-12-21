@@ -17,6 +17,6 @@ What this fleet works on, in priority order. The Chief re-reads this before ever
 
 ## Standing preferences
 
-- **Merging:** after reviewing the diff and seeing tests pass, the Chief may merge a
-  worker's branch into local `main` (Tier B: mention it in the next brief). Never push.
+- **Merging:** after reviewing the diff, the Chief merges with `chief-merge <branch>`
+  (Tier B: mention it in the next brief).
 - Keep reports short: numbers first, caveats second.
