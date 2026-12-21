@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
-# Desktop for CachyOS (after install-cachyos-subvol.sh): Hyprland with the config in
-# ~/.config/hypr-cachyos behind SDDM, the login screen a regular CachyOS Hyprland install
-# uses, plus Herdr and Chrome from Omarchy's repo. CachyOS becomes the default boot entry.
-# Re-runnable.
+# Desktop for CachyOS (after install-cachyos-subvol.sh): Hyprland with ~/.config/hypr
+# (CachyOS's official setup with the Noctalia shell, combined with Raja's own files) behind
+# SDDM, the login screen a regular CachyOS Hyprland install uses, plus Herdr and Chrome from
+# Omarchy's repo. CachyOS becomes the default boot entry. Re-runnable.
 #
 #   sudo ./setup-cachyos-desktop.sh
 #
@@ -11,7 +11,7 @@
 set -Eeuo pipefail
 
 USER_NAME=raja
-CFG=/home/$USER_NAME/.config/hypr-cachyos
+CFG=/home/$USER_NAME/.config/hypr
 OMARCHY_KEYS=${OMARCHY_KEYS:-/tmp/omarchy-ref/keyrings}  # copied from Omarchy's /usr/share/pacman/keyrings
 
 die() { printf 'ERROR: %s\n' "$*" >&2; exit 1; }
@@ -20,11 +20,12 @@ die() { printf 'ERROR: %s\n' "$*" >&2; exit 1; }
 [[ -f $CFG/hyprland.lua ]] || die "Missing $CFG/hyprland.lua."
 
 PKGS=(
-  # Desktop tools in place of Omarchy's shell
-  waybar fuzzel hyprlock hypridle hyprsunset mako swaybg wl-clipboard grim slurp
-  brightnessctl playerctl hyprpicker libnotify jq socat otf-font-awesome
-  nautilus qutebrowser imv mpv btop neovim
-  pavucontrol wiremix network-manager-applet blueman
+  # Noctalia (the shell: bar, launcher, notifications, lock, idle) and CachyOS's theming
+  noctalia adw-gtk-theme qt6ct swash awesome-terminal-fonts bibata-cursor-theme xsettingsd
+  cachyos-wallpapers
+  # Tools the keys and personal files call
+  hyprsunset wl-clipboard grim slurp brightnessctl playerctl hyprpicker libnotify jq socat
+  otf-font-awesome nautilus qutebrowser imv mpv btop neovim pavucontrol wiremix
   # AMD Vulkan driver, named so pacman doesn't pick mesa-git for herdr-app
   vulkan-radeon
   # Login screen and CachyOS's theme for it
@@ -52,8 +53,12 @@ EOF
   pacman -Sy --noconfirm
 fi
 
-# 2. Hyprland's stock session entries load ~/.config/hypr, which is Omarchy's config and
-#    fails here. Keep them out of the login screen, now and after updates.
+# Replaced by Noctalia (21 Dec 2026): removed if still installed.
+RETIRED=(waybar fuzzel hyprlock hypridle mako swaybg network-manager-applet blueman)
+
+# 2. Hyprland's stock pair would show two entries, one of them bypassing uwsm (then
+#    graphical-session.target and the user services in ~/.config/systemd/user don't start).
+#    Keep them out of the login screen, now and after updates; step 4 adds one entry.
 if ! grep -q '^NoExtract = usr/share/wayland-sessions/hyprland' /etc/pacman.conf; then
   sed -i '/^\[options\]$/a NoExtract = usr/share/wayland-sessions/hyprland.desktop usr/share/wayland-sessions/hyprland-uwsm.desktop' /etc/pacman.conf
 fi
@@ -61,6 +66,9 @@ fi
 # 3. Packages.
 pacman -S --needed --noconfirm "${PKGS[@]}"
 rm -f /usr/share/wayland-sessions/hyprland.desktop /usr/share/wayland-sessions/hyprland-uwsm.desktop
+retired=()
+for p in "${RETIRED[@]}"; do pacman -Q "$p" >/dev/null 2>&1 && retired+=("$p"); done
+(( ${#retired[@]} )) && pacman -Rns --noconfirm "${retired[@]}"
 
 # 4. Session entries, the same pair as Hyprland's stock ones. The login screen shows
 #    "Hyprland", which starts the session under uwsm (that also starts graphical-session.target,
@@ -69,9 +77,9 @@ rm -f /usr/share/wayland-sessions/hyprland.desktop /usr/share/wayland-sessions/h
 #    itself: uwsm's start_hyprland plugin keys on that name.
 install -Dm644 /dev/stdin /usr/local/share/wayland-sessions/hyprland-cachyos.desktop <<EOF
 [Desktop Entry]
-Name=Hyprland (CachyOS config, inner)
-Comment=Started by hyprland-cachyos-uwsm.desktop
-Exec=start-hyprland -- --config $CFG/hyprland.lua
+Name=Hyprland (inner)
+Comment=Started by hyprland-cachyos-uwsm.desktop; reads ~/.config/hypr
+Exec=start-hyprland
 TryExec=start-hyprland
 DesktopNames=Hyprland
 NoDisplay=true
@@ -80,7 +88,7 @@ EOF
 install -Dm644 /dev/stdin /usr/local/share/wayland-sessions/hyprland-cachyos-uwsm.desktop <<'EOF'
 [Desktop Entry]
 Name=Hyprland
-Comment=Hyprland with ~/.config/hypr-cachyos, managed by uwsm
+Comment=Hyprland with ~/.config/hypr, managed by uwsm
 Exec=uwsm start -e -D Hyprland hyprland-cachyos.desktop
 TryExec=uwsm
 DesktopNames=Hyprland
@@ -89,7 +97,7 @@ EOF
 
 install -Dm755 /dev/stdin /usr/local/bin/hypr-cachyos <<'EOF'
 #!/bin/sh
-# Start Hyprland with the CachyOS config from a text console.
+# Start Hyprland (~/.config/hypr) from a text console.
 exec uwsm start -e -D Hyprland hyprland-cachyos.desktop
 EOF
 
@@ -102,8 +110,8 @@ Current=cachyos-softgrey
 EOF
 systemctl enable sddm.service
 
-# 6. CachyOS first in the firmware boot order. Omarchy stays reachable: F12 at the
-#    Lenovo logo, then "Limine". Undo: efibootmgr -o with the order saved below.
+# 6. CachyOS first in the firmware boot order (Omarchy was removed on 21 Dec 2026 with
+#    remove-omarchy.sh). The order before is saved below.
 # Capture first: awk's early exit would close the pipe, and pipefail would end the script.
 efi=$(efibootmgr)
 entry=$(awk '/ CachyOS\t|\* CachyOS/{x=$1; sub(/^Boot/,"",x); sub(/\*.*/,"",x); print x; exit}' <<<"$efi")

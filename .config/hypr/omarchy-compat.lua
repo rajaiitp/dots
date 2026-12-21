@@ -1,6 +1,7 @@
--- Stand-in for Omarchy's `o` helper, so the personal files in ~/.config/hypr load on
--- plain Hyprland. Cut down from Omarchy's default/hypr/helpers.lua (MIT licence).
--- Omarchy launchers and commands map to standard tools; unmapped ones notify instead.
+-- Stand-in for Omarchy's `o` helper, so the personal files here that use o.bind,
+-- o.window and friends (bindings, workspaces, autostart, herdr-browser, qbctl) work on
+-- CachyOS. Cut down from Omarchy's default/hypr/helpers.lua (MIT licence). Omarchy's
+-- launchers, menus and panels map to Noctalia or plain apps; unmapped ones notify.
 
 local o = {
   bind_commands = {},
@@ -9,8 +10,9 @@ local o = {
 }
 
 local home = os.getenv("HOME") or ""
-local cfg = home .. "/.config/hypr-cachyos"
-o.cfg = cfg
+o.cfg = home .. "/.config/hypr"
+local noctalia = "noctalia msg "
+o.noctalia = noctalia
 
 local function q(value)
   return "'" .. tostring(value):gsub("'", "'\\''") .. "'"
@@ -29,12 +31,28 @@ local apps = {
   ["terminal-tmux"] = "ghostty -e tmux",
 }
 
--- Whole Omarchy command lines used in ~/.config/hypr.
+-- Whole Omarchy command lines used by the personal files.
 local commands = {
-  ["omarchy-menu toggle apps"] = cfg .. "/bin/launcher",
-  ["omarchy system lock"] = cfg .. "/bin/lock",
-  ["omarchy-system-lock"] = cfg .. "/bin/lock",
-  ["omarchy-shell shell toggle omarchy.audio"] = "pavucontrol",
+  ["omarchy-menu toggle apps"] = noctalia .. "panel-toggle launcher",
+  ["omarchy-menu toggle theme"] = noctalia .. "settings-toggle",
+  ["omarchy system lock"] = noctalia .. "session lock",
+  ["omarchy-system-lock"] = noctalia .. "session lock",
+  ["omarchy-shell shell toggle omarchy.audio"] = noctalia .. "panel-toggle control-center audio",
+}
+
+-- `{ menu = NAME }` and `{ panel = NAME }`.
+local menus = {
+  root = "panel-toggle launcher",
+  system = "panel-toggle session",
+  theme = "settings-toggle",
+  background = "panel-toggle wallpaper",
+}
+local panels = {
+  ["omarchy.audio"] = "panel-toggle control-center audio",
+  ["omarchy.bluetooth"] = "panel-toggle control-center bluetooth",
+  ["omarchy.network"] = "panel-toggle control-center network",
+  ["omarchy.clipboard"] = "panel-toggle clipboard",
+  ["omarchy.emojis"] = "panel-toggle launcher /emo",
 }
 
 local function missing(what)
@@ -64,8 +82,12 @@ local function command_from(value)
     return app and o.launch(app) or missing("omarchy-launch-" .. value.omarchy)
   elseif value.tui then
     return o.launch("ghostty -e " .. value.tui)
-  elseif value.menu or value.panel or value.ipc or value.audio or value.brightness or value.webapp or value.panel_at then
-    return missing(value.menu or value.panel or value.ipc or value.audio or value.brightness or value.webapp or value.panel_at)
+  elseif value.menu then
+    return menus[value.menu] and noctalia .. menus[value.menu] or missing("menu " .. value.menu)
+  elseif value.panel then
+    return panels[value.panel] and noctalia .. panels[value.panel] or missing("panel " .. value.panel)
+  elseif value.ipc or value.audio or value.brightness or value.webapp or value.panel_at then
+    return missing(value.ipc or value.audio or value.brightness or value.webapp or value.panel_at)
   end
   return value -- an hl.dsp dispatcher
 end
@@ -155,8 +177,8 @@ function o.transparent_window(match, opacity)
   o.window(match, { opacity = opacity or "0.985 0.96" })
 end
 
--- ~/.config/hypr/workspaces.lua sets o.workspaces.reconcile; Omarchy calls it when
--- monitors come and go. Same hooks as Omarchy's monitor-workspaces.lua.
+-- workspaces.lua sets o.workspaces.reconcile; Omarchy called it when monitors come and go.
+-- Same hooks as Omarchy's monitor-workspaces.lua.
 local function reconcile(added, gone)
   if o.workspaces.reconcile then
     o.workspaces.reconcile(added, gone)

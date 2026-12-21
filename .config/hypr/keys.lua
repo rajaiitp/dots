@@ -1,9 +1,7 @@
--- Omarchy's default key layout (default/hypr/bindings/*.lua), on standard tools.
--- ~/.config/hypr/bindings.lua and workspaces.lua load after this and override it,
--- exactly as they override Omarchy's defaults.
+-- Omarchy's default key layout, on Noctalia and plain apps. bindings.lua and
+-- workspaces.lua load after this and override it, as they overrode Omarchy's defaults.
 
-local cfg = o.cfg
-local bin = cfg .. "/bin/"
+local n = o.noctalia
 
 -- Applications
 o.bind("SUPER + RETURN", "Terminal", { launch = "ghostty" })
@@ -15,25 +13,33 @@ o.bind("SUPER + SHIFT + F", "File manager", { omarchy = "files" })
 o.bind("SUPER + SHIFT + N", "Editor", { omarchy = "editor" })
 o.bind("SUPER + SHIFT + T", "Activity", { tui = "btop" })
 
--- Menus and system
-o.bind("SUPER + SPACE", "Launcher", bin .. "launcher")
-o.bind("SUPER + ALT + SPACE", "Launcher", bin .. "launcher")
-o.bind("SUPER + ESCAPE", "Power menu", bin .. "power-menu")
-o.bind("XF86PowerOff", "Power menu", bin .. "power-menu", { locked = true })
-o.bind("SUPER + CTRL + L", "Lock system", bin .. "lock")
-o.bind("SUPER + CTRL + A", "Audio", { launch = "pavucontrol" })
-o.bind("SUPER + CTRL + B", "Bluetooth", { launch = "blueman-manager" })
-o.bind("SUPER + CTRL + N", "Network", { launch = "nm-connection-editor" })
+-- Shell (Noctalia)
+o.bind("SUPER + SPACE", "Launcher", n .. "panel-toggle launcher")
+o.bind("SUPER + ALT + SPACE", "Launcher", n .. "panel-toggle launcher")
+o.bind("SUPER + ESCAPE", "Session menu", n .. "panel-toggle session")
+o.bind("XF86PowerOff", "Session menu", n .. "panel-toggle session", { locked = true })
+o.bind("SUPER + CTRL + L", "Lock", n .. "session lock")
+o.bind("SUPER + CTRL + A", "Audio", n .. "panel-toggle control-center audio")
+o.bind("SUPER + CTRL + B", "Bluetooth", n .. "panel-toggle control-center bluetooth")
+o.bind("SUPER + CTRL + N", "Network", n .. "panel-toggle control-center network")
+o.bind("SUPER + CTRL + V", "Clipboard history", n .. "panel-toggle clipboard")
+o.bind("SUPER + CTRL + E", "Emoji", n .. "panel-toggle launcher /emo")
+o.bind("SUPER + CTRL + W", "Wallpaper", n .. "panel-toggle wallpaper")
+o.bind("SUPER + CTRL + SPACE", "Wallpaper", n .. "panel-toggle wallpaper")
+o.bind("SUPER + CTRL + I", "Keep awake on/off (caffeine)", n .. "caffeine-toggle")
+o.bind("SUPER + CTRL + S", "Noctalia settings", n .. "settings-toggle")
+o.bind("SUPER + SHIFT + SPACE", "Toggle bar", n .. "bar-toggle")
 
 -- Notifications
-o.bind("SUPER + comma", "Dismiss last notification", "makoctl dismiss")
-o.bind("SUPER + SHIFT + comma", "Dismiss all notifications", "makoctl dismiss --all")
-o.bind("SUPER + ALT + comma", "Dismiss last notification", "makoctl dismiss")
-o.bind("SUPER + SHIFT + ALT + comma", "Restore last notification", "makoctl restore")
+o.bind("SUPER + comma", "Act on latest notification", n .. "notification-invoke-latest")
+o.bind("SUPER + SHIFT + comma", "Dismiss all notifications", n .. "notification-clear-active")
+o.bind("SUPER + SHIFT + ALT + comma", "Notification history", n .. "panel-toggle control-center notifications")
+o.bind("SUPER + CTRL + ALT + comma", "Do not disturb on/off", n .. "notification-dnd-toggle")
 
 -- Screenshots and colour picker
-o.bind("PRINT", "Screenshot selection to clipboard", [[grim -g "$(slurp)" - | wl-copy --type image/png]])
-o.bind("SUPER + PRINT", "Color picker", "pkill hyprpicker || hyprpicker -a")
+o.bind("PRINT", "Screenshot region", n .. "screenshot-region")
+o.bind("SUPER + CTRL + ALT + C", "Screenshot screen", n .. "screenshot-fullscreen")
+o.bind("SUPER + PRINT", "Color picker", n .. "color-pick")
 
 -- Windows
 o.bind("SUPER + W", "Close window", hl.dsp.window.close())
@@ -111,15 +117,16 @@ o.bind("SUPER + C", "Universal copy", universal("C"))
 o.bind("SUPER + V", "Universal paste", universal("V"))
 o.bind("SUPER + X", "Universal cut", send_once("CTRL", "X"))
 
--- Media and brightness (bindings.lua swaps brightness for its laptop-only script)
+-- Media and brightness, with Noctalia's on-screen display (bindings.lua swaps brightness
+-- for its laptop-only script)
 local locked_repeat = { locked = true, repeating = true }
-o.bind("XF86AudioRaiseVolume", "Volume up", "wpctl set-volume -l 1 @DEFAULT_AUDIO_SINK@ 5%+", locked_repeat)
-o.bind("XF86AudioLowerVolume", "Volume down", "wpctl set-volume @DEFAULT_AUDIO_SINK@ 5%-", locked_repeat)
-o.bind("XF86AudioMute", "Mute", "wpctl set-mute @DEFAULT_AUDIO_SINK@ toggle", { locked = true })
-o.bind("XF86AudioMicMute", "Mute microphone", "wpctl set-mute @DEFAULT_AUDIO_SOURCE@ toggle", { locked = true })
-o.bind("XF86MonBrightnessUp", "Brightness up", "brightnessctl -e4 -n2 set 5%+", locked_repeat)
-o.bind("XF86MonBrightnessDown", "Brightness down", "brightnessctl -e4 -n2 set 5%-", locked_repeat)
-o.bind("XF86AudioNext", "Next track", "playerctl next", { locked = true })
-o.bind("XF86AudioPrev", "Previous track", "playerctl previous", { locked = true })
-o.bind("XF86AudioPlay", "Play/pause", "playerctl play-pause", { locked = true })
-o.bind("XF86AudioPause", "Play/pause", "playerctl play-pause", { locked = true })
+o.bind("XF86AudioRaiseVolume", "Volume up", n .. "volume-up", locked_repeat)
+o.bind("XF86AudioLowerVolume", "Volume down", n .. "volume-down", locked_repeat)
+o.bind("XF86AudioMute", "Mute", n .. "volume-mute", { locked = true })
+o.bind("XF86AudioMicMute", "Mute microphone", n .. "mic-mute", { locked = true })
+o.bind("XF86MonBrightnessUp", "Brightness up", n .. "brightness-up", locked_repeat)
+o.bind("XF86MonBrightnessDown", "Brightness down", n .. "brightness-down", locked_repeat)
+o.bind("XF86AudioNext", "Next track", n .. "media next", { locked = true })
+o.bind("XF86AudioPrev", "Previous track", n .. "media previous", { locked = true })
+o.bind("XF86AudioPlay", "Play/pause", n .. "media toggle", { locked = true })
+o.bind("XF86AudioPause", "Play/pause", n .. "media toggle", { locked = true })
