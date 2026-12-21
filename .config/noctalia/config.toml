@@ -8,7 +8,7 @@ ui_scale = 1.20
 [bar.default]
 center = [ "workspaces", "spacer_1", "active_window" ]
 concave_edge_corners = true
-end = [ "media", "spacer_1", "tray", "notifications", "network", "volume", "session" ]
+end = [ "media", "spacer_1", "tray", "notifications", "network", "volume", "battery", "session" ]  # Raja: + battery
 margin_edge = 0
 margin_ends = 0
 radius_bottom_left = 12
@@ -156,6 +156,11 @@ show_labels = false
     [idle.behavior.screen-off]
     enabled = true
     timeout = 330.0
+
+# Battery in the bar: icon and percentage; hover for time left. CachyOS's bar has none.
+[widget.battery]
+type = "battery"
+device = "BAT0"
 
 # CachyOS's wallpapers (cachyos-wallpapers); the theme takes its colours from the wallpaper.
 [wallpaper]
