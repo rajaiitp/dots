@@ -312,7 +312,13 @@ set -euo pipefail
 kver=\$(ls /usr/lib/modules | grep cachyos | sort -V | tail -1)
 mkinitcpio -k "\$kver" -U /root/$UKI_NAME --cmdline /etc/kernel/cmdline \\
   --kernelimage "/usr/lib/modules/\$kver/vmlinuz" --uefistub /usr/lib/systemd/boot/efi/linuxx64.efi.stub
+# The firmware's fallback loader (EFI/BOOT/BOOTX64.EFI) follows along if it is a copy of this UKI.
+fallback=/efi/EFI/BOOT/BOOTX64.EFI
+follow=0; cmp -s /efi/EFI/Linux/$UKI_NAME "\$fallback" && follow=1
 install -m0644 /root/$UKI_NAME /efi/EFI/Linux/.$UKI_NAME.new && sync && mv /efi/EFI/Linux/.$UKI_NAME.new /efi/EFI/Linux/$UKI_NAME && sync
+if (( follow )); then
+  install -m0644 /root/$UKI_NAME "\$fallback.new" && sync && mv "\$fallback.new" "\$fallback" && sync
+fi
 echo "UKI rebuilt for \$kver"
 EOF
   chmod 755 "$TARGET/usr/local/bin/rebuild-uki"
