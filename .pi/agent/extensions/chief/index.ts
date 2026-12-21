@@ -42,6 +42,15 @@ type Notice = { key: string; worker?: string; text: string };
 
 const NAME_RE = /^[a-z0-9_-]{1,32}$/;
 const HC_FROM_RE = /<hc\s+from="([^"\s]+)[^"]*"/g;
+const CHIEF_TOOLS = ["fleet", "worker_spawn", "worker_tell", "worker_read", "worker_keys", "worker_stop", "escalate", "resolve", "opportunity", "backlog"];
+const READ_TOOLS = ["fleet", "worker_read"];
+const GUARD_MARK = "chief-push-guard";
+const PUSH_GUARD = `#!/bin/sh
+# ${GUARD_MARK}: added by the Chief extension. Agents in a fleet repo never push.
+[ "\${ALLOW_PUSH:-}" = 1 ] && exit 0
+echo "pre-push: pushing is blocked in this Chief fleet repo. To push on purpose: ALLOW_PUSH=1 git push ..." >&2
+exit 1
+`;
 
 export default function chief(pi: ExtensionAPI) {
 	const hc = new Hc((cmd, args, opts) => pi.exec(cmd, args, opts));
@@ -55,6 +64,8 @@ export default function chief(pi: ExtensionAPI) {
 	let follower: HcEventFollower | undefined;
 	let sweepTimer: ReturnType<typeof setInterval> | undefined;
 	let flushTimer: ReturnType<typeof setTimeout> | undefined;
+	let announceFrom: string | undefined; // the previous Chief's address, replaced in workers on the first snapshot
+	let capacityNoted = -1; // fleet size last reported as short of target
 
 	const live = new Map<string, LiveTerm>();
 	const pending: Notice[] = [];
@@ -72,13 +83,31 @@ export default function chief(pi: ExtensionAPI) {
 		if (!store) throw new Error("Chief state not initialised: run pi inside a Chief project (a folder with chief.config.json; /chief-init creates one).");
 		return store;
 	};
+	/** For tools that change the fleet: only the acting Chief may use them. */
+	const act = () => {
+		if (!active) throw new Error("This session is not the acting Chief (a worker, or an observer while another Chief runs this fleet), so it can't act on the fleet.");
+		return need();
+	};
+	const hideTools = (keep: string[] = []) => pi.setActiveTools(pi.getActiveTools().filter((n) => keep.includes(n) || !CHIEF_TOOLS.includes(n)));
+	/** Refuse `git push` in the repo holding `dir` unless ALLOW_PUSH=1. Leaves another pre-push hook alone. */
+	async function installPushGuard(dir: string) {
+		const r = await pi.exec("git", ["-C", dir, "rev-parse", "--path-format=absolute", "--git-path", "hooks"]).catch(() => undefined);
+		const hooks = r?.code === 0 ? r.stdout.trim() : "";
+		if (!hooks) return;
+		const hook = path.join(hooks, "pre-push");
+		const cur = fs.existsSync(hook) ? fs.readFileSync(hook, "utf8") : "";
+		if (cur && !cur.includes(GUARD_MARK)) return ui?.notify(`Chief: ${hook} exists, so the push guard was not added.`, "warning");
+		if (cur === PUSH_GUARD) return;
+		fs.mkdirSync(hooks, { recursive: true });
+		fs.writeFileSync(hook, PUSH_GUARD, { mode: 0o755 });
+	}
 	const needHc = () => {
 		if (!me) throw new Error("Not running inside herdr-core (HC_TERMINAL_ID is unset); worker control is unavailable.");
 		return me;
 	};
 	/**
 	 * `hc run <template>` needs the worker template in herdr-core's templates folder.
-	 * The project owns the file; link it there if missing so each Chief ships its own.
+	 * The project owns the file; herdr-core's copy is always a link to it, so edits reach new workers.
 	 */
 	const ensureTemplate = (s: Store, name: string): string => {
 		const projectTpl = path.join(s.root, "templates", `${name}.md`);
@@ -87,8 +116,13 @@ export default function chief(pi: ExtensionAPI) {
 			if (fs.existsSync(hcTpl)) return hcTpl;
 			throw new Error(`Worker template not found: ${projectTpl} (nor ${hcTpl}). Add it or set workerTemplate in chief.config.json.`);
 		}
-		if (!fs.existsSync(hcTpl)) {
+		let linked = false;
+		try {
+			linked = fs.realpathSync(hcTpl) === fs.realpathSync(projectTpl);
+		} catch {}
+		if (!linked) {
 			fs.mkdirSync(HC_TEMPLATES_DIR, { recursive: true });
+			fs.rmSync(hcTpl, { force: true }); // a stale copy or a dangling link; git keeps the old one
 			fs.symlinkSync(projectTpl, hcTpl);
 		}
 		return projectTpl;
@@ -133,7 +167,7 @@ export default function chief(pi: ExtensionAPI) {
 			const st = t.status?.state ?? "?";
 			const kind = t.status?.kind ? `/${t.status.kind}` : "";
 			const mission = (rec?.mission ?? "").replace(/\s+/g, " ").slice(0, 70);
-			return `${label(t)} [${st}${kind}] ${rec?.domain ?? ""} | ${mission} | last report ${ago(lastReport.get(t.address) ?? (rec?.lastReportAt ? Date.parse(rec.lastReportAt) : undefined))}`;
+			return `${label(t)} [${st}${kind}${rec?.parked ? " parked" : ""}] ${rec?.domain ?? ""} | ${mission} | last report ${ago(lastReport.get(t.address) ?? (rec?.lastReportAt ? Date.parse(rec.lastReportAt) : undefined))}`;
 		});
 	}
 
@@ -144,7 +178,7 @@ export default function chief(pi: ExtensionAPI) {
 		const openInbox = store.escalations().filter((e) => e.status === "open").length;
 		const openBacklog = store.backlog().filter((b) => b.status === "open").length;
 		const head =
-			`◆ Chief ${me ?? "(no hc)"} · autopilot ${autopilot ? "ON" : "OFF"} · workers ${rows.length}/${cfg().maxWorkers}` +
+			`${active ? "◆ Chief" : "◇ Chief (observing)"} ${me ?? "(no hc)"} · autopilot ${autopilot ? "ON" : "OFF"} · workers ${rows.length}/${cfg().maxWorkers}` +
 			` (${count("working")} working, ${count("idle") + count("done")} idle, ${count("blocked")} blocked)` +
 			` · inbox ${openInbox} · backlog ${openBacklog}${pending.length ? ` · queued ${pending.length}` : ""}`;
 		const body = rows.slice(0, 6).map((t) => {
@@ -222,6 +256,18 @@ export default function chief(pi: ExtensionAPI) {
 	function onSnapshot(terms: HcTerminal[]) {
 		live.clear();
 		for (const t of terms) if (t.address !== me) live.set(t.address, toLive(t));
+		if (announceFrom && me) {
+			// Workers were given the old address when they started.
+			const msg = `INFO: the Chief is now ${me} (was ${announceFrom}). Send reports with: hc send ${me} "..."`;
+			announceFrom = undefined;
+			for (const t of live.values()) {
+				if (t.state !== "live") continue;
+				void hc.json(["send", t.address, msg], { timeout: 150_000 }).then(
+					() => store?.logMessage({ dir: "out", peer: t.address, text: msg }),
+					() => {},
+				);
+			}
+		}
 		renderWidget();
 	}
 
@@ -233,7 +279,7 @@ export default function chief(pi: ExtensionAPI) {
 			setTimeout(() => {
 				graceTimers.delete(addr);
 				const t = live.get(addr);
-				if (!t || t.state !== "live") return;
+				if (!t || t.state !== "live" || store?.workers()[addr]?.parked) return;
 				const st = t.status?.state;
 				if (st !== "idle" && st !== "done") return;
 				// Reported during its latest working stretch? Then the report already woke us.
@@ -317,10 +363,12 @@ export default function chief(pi: ExtensionAPI) {
 		if (!active || !store) return;
 		const c = cfg();
 		const rows = [...live.values()].filter((t) => t.state === "live");
+		const reg = store.workers();
 		const idle = rows.filter(
 			(t) =>
 				(t.status?.state === "idle" || t.status?.state === "done") &&
 				!graceTimers.has(t.address) &&
+				!reg[t.address]?.parked &&
 				(silentIdles.get(t.address) ?? 0) <= c.maxSilentIdlesPerWorker,
 		);
 		const openBacklog = store.backlog().filter((b) => b.status === "open").length;
@@ -331,9 +379,9 @@ export default function chief(pi: ExtensionAPI) {
 			});
 		}
 		for (const t of rows) {
-			if (t.status?.state !== "working" || !t.lastWorkStart) continue;
+			if (t.status?.state !== "working" || !t.lastWorkStart || reg[t.address]?.parked) continue;
 			const mins = (Date.now() - t.lastWorkStart) / 60_000;
-			const lr = lastReport.get(t.address) ?? 0;
+			const lr = lastReport.get(t.address) ?? (Date.parse(reg[t.address]?.lastReportAt ?? "") || 0);
 			if (mins >= c.staleWorkingMinutes && lr < Date.now() - c.staleWorkingMinutes * 60_000) {
 				notice({
 					key: `stale:${t.address}`,
@@ -342,7 +390,11 @@ export default function chief(pi: ExtensionAPI) {
 				});
 			}
 		}
-		if (rows.length < c.targetWorkers && store.missionsActive()) {
+		// Once per fleet size, not every sweep.
+		const short = rows.length < c.targetWorkers && store.missionsActive();
+		if (!short) capacityNoted = -1;
+		else if (capacityNoted !== rows.length) {
+			capacityNoted = rows.length;
 			notice({
 				key: "sweep:capacity",
 				text: `Fleet has ${rows.length}/${c.targetWorkers} target workers and missions are active. Spawn from the backlog or missions.md.`,
@@ -376,32 +428,45 @@ export default function chief(pi: ExtensionAPI) {
 		} catch {}
 	}
 
+	// Only the acting Chief gets the fleet prompt and tools. A second Chief (or one outside
+	// herdr-core) observes. Workers, subagents and print runs in this folder get neither.
+	// pi finishes session_start before the first prompt, so no run sees an undecided role.
 	pi.on("session_start", async (_event, ctx) => {
 		const root = findRoot(ctx.cwd);
 		if (!root) return;
-		store = new Store(root);
+		const interactive = ctx.mode === "tui" || process.env.CHIEF_FORCE === "1";
+		if (!interactive) return hideTools();
+		const s = new Store(root);
+		if (me) {
+			try {
+				const k = s.config().fleetLabel.split("=")[0];
+				const self = await hc.json<HcTerminal>(["get", me], { timeout: 10_000 });
+				if (self.labels?.[k]) return hideTools(); // a worker of any fleet
+			} catch {
+				// Fail closed: worker worktrees hold their own chief.config.json and lock.
+				hideTools();
+				ctx.ui.notify("Chief: hc didn't answer, so this session can't tell whether it is the Chief or a worker. The Chief stays off; restart pi when herdr-core is up.", "warning");
+				return;
+			}
+		}
+		store = s;
 		ui = ctx.hasUI ? ctx.ui : undefined;
 		autopilot = store.runtime().autopilot ?? cfg().autopilot;
-
-		const interactive = ctx.mode === "tui" || process.env.CHIEF_FORCE === "1";
-		if (!interactive || !me) {
-			if (ctx.hasUI && !me) ctx.ui.notify("Chief: not inside herdr-core (no HC_TERMINAL_ID), so the fleet runtime is off.", "warning");
-			renderWidget();
-			return;
-		}
-		// A worker that happens to run in this folder must not act as a Chief.
-		try {
-			const self = await hc.get(me);
-			const { k, v } = fleetKV();
-			if (self.labels?.[k] === v) return;
-		} catch {}
-		if (!acquireLock(root)) {
-			ctx.ui.notify("Chief: another Chief is already running for this project, so this one only observes.", "warning");
+		if (!me || !acquireLock(root)) {
+			hideTools(READ_TOOLS);
+			ctx.ui.notify(
+				me ? "Chief: another Chief is running this fleet, so this one only observes." : "Chief: not inside herdr-core (no HC_TERMINAL_ID), so this session only observes.",
+				"warning",
+			);
 			renderWidget();
 			return;
 		}
 
 		active = true;
+		const prev = store.runtime().chief;
+		if (prev && prev !== me) announceFrom = prev;
+		store.setRuntime({ chief: me });
+		await installPushGuard(root);
 		// Tests can inject a fake follower; production always uses hc events.
 		const makeFollower: (args: string[], h: ConstructorParameters<typeof HcEventFollower>[1]) => HcEventFollower =
 			(globalThis as any).__chiefFollowerFactory ?? ((args, h) => new HcEventFollower(args, h));
@@ -452,7 +517,7 @@ export default function chief(pi: ExtensionAPI) {
 			graceTimers.delete(addr);
 			// Drop queued notices about this worker; its own message supersedes them.
 			for (let i = pending.length - 1; i >= 0; i--) if (pending[i].worker === addr) pending.splice(i, 1);
-			if (store.workers()[addr]) store.upsertWorker(addr, { lastReportAt: new Date(t).toISOString() });
+			if (store.workers()[addr]) store.upsertWorker(addr, { lastReportAt: new Date(t).toISOString(), parked: false });
 			store.logMessage({ dir: "in", peer: addr, text: event.text.slice(0, 4000) });
 		}
 		renderWidget();
@@ -468,9 +533,12 @@ export default function chief(pi: ExtensionAPI) {
 		opts.sections.chief_missions = store.readRootText("missions.md").trim();
 		const c = cfg();
 		opts.sections.chief_runtime = [
-			`Chief address: ${me ?? "unknown (not inside herdr-core)"}. Fleet label: ${c.fleetLabel}.`,
+			active
+				? `Chief address: ${me}. Fleet label: ${c.fleetLabel}.`
+				: "OBSERVER: this session is not the acting Chief (see state/chief.lock). Read and report only; the fleet tools that act are off.",
 			`Fleet limits: max ${c.maxWorkers} workers, target ${c.targetWorkers}. Worker template: ${c.workerTemplate}.`,
 			`State folder: ${store.stateDir} (inbox.md, opportunities.md, decisions.jsonl, reports/).`,
+			"Merge a finished branch with `chief-merge <branch>` (bash): it checks the branch, merges it, checks main (undoing a merge that fails) and tells workers whose files overlap.",
 		].join("\n");
 	});
 
@@ -494,7 +562,7 @@ export default function chief(pi: ExtensionAPI) {
 				rows = items.map((i) => {
 					const rec = reg[i.address];
 					const lr = lastReport.get(i.address) ?? (rec?.lastReportAt ? Date.parse(rec.lastReportAt) : undefined);
-					return `- ${label(i)} [${i.status ?? "?"}] cwd=${i.cwd} domain=${rec?.domain ?? "?"} turn=${i.turn ?? 0} last-report=${ago(lr)}\n  mission: ${(rec?.mission ?? "(unknown)").replace(/\s+/g, " ").slice(0, 300)}`;
+					return `- ${label(i)} [${i.status ?? "?"}${rec?.parked ? " parked" : ""}] cwd=${i.cwd} domain=${rec?.domain ?? "?"} turn=${i.turn ?? 0} last-report=${ago(lr)}\n  mission: ${(rec?.mission ?? "(unknown)").replace(/\s+/g, " ").slice(0, 300)}`;
 				});
 			}
 			const inbox = s.escalations().filter((e) => e.status === "open");
@@ -529,7 +597,7 @@ export default function chief(pi: ExtensionAPI) {
 			model: Type.Optional(Type.String({ description: "Optional pi --model pattern; default is the user's default model" })),
 		}),
 		async execute(_id, p, signal) {
-			const s = need();
+			const s = act();
 			const chiefAddr = needHc();
 			if (!NAME_RE.test(p.name)) throw new Error(`Invalid name "${p.name}": use 1-32 chars of a-z 0-9 - _`);
 			const cwd = path.resolve(expandHome(p.cwd));
@@ -539,6 +607,7 @@ export default function chief(pi: ExtensionAPI) {
 			if (liveNow.length >= c.maxWorkers) {
 				throw new Error(`Fleet is full (${liveNow.length}/${c.maxWorkers}). Stop or reuse a worker, or ask Raja to raise maxWorkers.`);
 			}
+			await installPushGuard(cwd);
 			const stamp = new Date().toISOString().slice(0, 16).replace(/[:T]/g, "-");
 			const reportPath = path.join(s.reportsDir, `${stamp}-${p.name}.md`);
 			const task = [
@@ -548,6 +617,7 @@ export default function chief(pi: ExtensionAPI) {
 				"",
 				"Mission:",
 				p.mission,
+				...(p.domain === "code" ? ["", "Before you send DONE, run `chief-merge --check` in your checkout and fix what fails."] : []),
 			].join("\n");
 
 			const tplPath = ensureTemplate(s, c.workerTemplate);
@@ -593,9 +663,10 @@ export default function chief(pi: ExtensionAPI) {
 			message: Type.String(),
 			rationale: Type.String({ description: "Why this is the right call (logged for Raja)" }),
 			mission: Type.Optional(Type.String({ description: "For kind=assign: one-line summary of the new mission" })),
+			park: Type.Optional(Type.Boolean({ description: "true when the worker is to wait on purpose: idle checks skip it until it reports or is told again" })),
 		}),
 		async execute(_id, p, signal) {
-			const s = need();
+			const s = act();
 			needHc();
 			const term = await ensureMember(p.worker);
 			if (term.status?.state === "blocked") {
@@ -604,16 +675,14 @@ export default function chief(pi: ExtensionAPI) {
 				);
 			}
 			let msg = p.message;
+			let rec: Record<string, unknown> = { parked: p.park === true };
 			if (p.kind === "assign") {
 				const stamp = new Date().toISOString().slice(0, 16).replace(/[:T]/g, "-");
 				const reportPath = path.join(s.reportsDir, `${stamp}-${term.name ?? term.address}.md`);
 				msg += `\n\nReport file: ${reportPath}`;
-				s.upsertWorker(term.address, {
-					mission: p.mission ?? p.message.slice(0, 300),
-					reportPath,
-					lastAssignedAt: new Date().toISOString(),
-				});
+				rec = { ...rec, mission: p.mission ?? p.message.slice(0, 300), reportPath, lastAssignedAt: new Date().toISOString() };
 			}
+			s.upsertWorker(term.address, rec);
 			const r = await hc.json<{ started?: boolean | null; status?: string | null }>(["send", term.address, msg], { signal, timeout: 150_000 });
 			s.logMessage({ dir: "out", peer: term.address, text: msg });
 			decision(p.kind, `to ${label(term)}: ${p.message.slice(0, 300)}`, p.rationale, term.address);
@@ -655,6 +724,7 @@ export default function chief(pi: ExtensionAPI) {
 			rationale: Type.String(),
 		}),
 		async execute(_id, p, signal) {
+			act();
 			needHc();
 			const term = await ensureMember(p.worker);
 			if (term.status?.state === "blocked" && term.status.kind === "permission") {
@@ -677,7 +747,7 @@ export default function chief(pi: ExtensionAPI) {
 			rationale: Type.String(),
 		}),
 		async execute(_id, p, signal) {
-			const s = need();
+			const s = act();
 			needHc();
 			const term = await ensureMember(p.worker);
 			if (p.mode === "interrupt") {
@@ -716,7 +786,7 @@ export default function chief(pi: ExtensionAPI) {
 			worker: Type.Optional(Type.String()),
 		}),
 		async execute(_id, p) {
-			const s = need();
+			const s = act();
 			const e = s.addEscalation(p);
 			decision(`escalate-${p.level}`, `${e.id} ${p.title}`, p.recommendation, p.worker);
 			desktop(`${p.level === "decision" ? "Decision needed" : "FYI"} · ${e.id}`, `${p.title}\n${p.recommendation ? `Chief recommends: ${p.recommendation}` : ""}`, p.level === "decision");
@@ -732,7 +802,7 @@ export default function chief(pi: ExtensionAPI) {
 		promptSnippet: "Record Raja's answer to an escalation",
 		parameters: Type.Object({ id: Type.String({ description: "e.g. E3" }), answer: Type.String() }),
 		async execute(_id, p) {
-			const s = need();
+			const s = act();
 			const e = s.resolveEscalation(p.id, p.answer);
 			if (!e) throw new Error(`No escalation ${p.id}`);
 			decision("resolve", `${e.id} ${e.title} -> ${p.answer}`, "Raja's decision", e.worker);
@@ -758,7 +828,7 @@ export default function chief(pi: ExtensionAPI) {
 			worker: Type.Optional(Type.String()),
 		}),
 		async execute(_id, p) {
-			const s = need();
+			const s = act();
 			const o = s.addOpportunity(p);
 			decision("opportunity", `${o.id} ${p.title} (value ${p.value}, effort ${p.effort})`, undefined, p.worker);
 			return text(`Recorded ${o.id}.`, { id: o.id });
@@ -781,7 +851,7 @@ export default function chief(pi: ExtensionAPI) {
 			worker: Type.Optional(Type.String({ description: "For take: the worker it goes to" })),
 		}),
 		async execute(_id, p) {
-			const s = need();
+			const s = act();
 			const items = s.backlog();
 			const ts = new Date().toISOString();
 			const fmt = (b: BacklogItem) =>

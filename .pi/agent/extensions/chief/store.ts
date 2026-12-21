@@ -51,6 +51,8 @@ export type WorkerRec = {
 	lastAssignedAt?: string;
 	lastReportAt?: string;
 	endedAt?: string;
+	/** Waiting on purpose: idle checks leave it alone until it reports or is told again. */
+	parked?: boolean;
 };
 
 export type Escalation = {
@@ -202,11 +204,11 @@ export class Store {
 		return c;
 	}
 
-	runtime(): { autopilot?: boolean } {
+	runtime(): { autopilot?: boolean; chief?: string } {
 		return this.readJson("runtime.json", {});
 	}
 
-	setRuntime(patch: { autopilot?: boolean }) {
+	setRuntime(patch: { autopilot?: boolean; chief?: string }) {
 		this.writeJson("runtime.json", { ...this.runtime(), ...patch });
 	}
 
