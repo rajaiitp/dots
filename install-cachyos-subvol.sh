@@ -279,6 +279,14 @@ EOF
   ln -sf /run/systemd/resolve/stub-resolv.conf "$TARGET/etc/resolv.conf"
   arch-chroot "$TARGET" systemctl enable NetworkManager systemd-resolved bluetooth systemd-timesyncd fstrim.timer >/dev/null 2>&1
   # No desktop autostart yet: first boot is a text console (see the header).
+  # Omarchy put mise's tools on PATH from /usr/share/omarchy; CachyOS lacks it, and pi needs node.
+  cat >"$TARGET/etc/profile.d/home-tools.sh" <<'EOF'
+# Omarchy put mise tools on PATH from /usr/share/omarchy, which CachyOS lacks. Node is needed by pi.
+for d in "$HOME/.local/share/mise/installs/node/latest/bin" "$HOME/.local/share/mise/shims" "$HOME/.npm-global/bin"; do
+  [ -d "$d" ] && case ":$PATH:" in *":$d:"*) ;; *) PATH="$d:$PATH" ;; esac
+done
+export PATH
+EOF
 
   log "5/7 kernel command line and UKI"
   cat >"$TARGET/etc/kernel/cmdline" <<EOF
