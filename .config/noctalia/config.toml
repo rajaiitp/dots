@@ -82,6 +82,19 @@ wallpaper_scheme = "m3-tonal-spot"
     enabled = true
     timeout = 330.0
 
+# Full-width bar with square corners (Noctalia's floats 100 px from each end, rounded).
+[bar.default]
+margin_ends = 0
+radius = 0
+radius_top_left = 0
+radius_top_right = 0
+radius_bottom_left = 0
+radius_bottom_right = 0
+
+# Date and time in the centre, as on Omarchy: Mon 21 Dec 22:54
+[widget.clock]
+format = "{:%a %d %b %H:%M}"
+
 # Quieter bar: icons only, labels show on hover (peek); media only while a player is open.
 # Battery keeps its percentage.
 [widget.network]
