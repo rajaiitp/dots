@@ -1,0 +1,3 @@
+#!/bin/sh
+# Lock the screen (once).
+pidof hyprlock >/dev/null || exec hyprlock -c "$HOME/.config/hypr-cachyos/hyprlock.conf"

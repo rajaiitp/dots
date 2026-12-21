@@ -1,0 +1,12 @@
+#!/usr/bin/env bash
+# Power menu. A plain reboot returns to the firmware default (Omarchy, for now).
+pkill -x fuzzel && exit 0
+choice=$(printf 'Lock\nSuspend\nLog out\nReboot\nShut down\n' |
+  fuzzel --dmenu --prompt 'Power: ' --lines 5 --config "$HOME/.config/hypr-cachyos/fuzzel.ini")
+case $choice in
+  Lock) "$HOME/.config/hypr-cachyos/bin/lock" ;;
+  Suspend) systemctl suspend ;;
+  "Log out") uwsm stop ;;
+  Reboot) systemctl reboot ;;
+  "Shut down") systemctl poweroff ;;
+esac

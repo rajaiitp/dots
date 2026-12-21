@@ -1,0 +1,3 @@
+#!/bin/sh
+# App launcher; pressing the key again closes it.
+pkill -x fuzzel || exec fuzzel --config "$HOME/.config/hypr-cachyos/fuzzel.ini"

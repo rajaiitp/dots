@@ -1,0 +1,21 @@
+#!/usr/bin/env bash
+# Stand-in for Omarchy's brightness tool, for ~/.config/hypr/scripts/laptop-brightness on CachyOS.
+# Usage: omarchy-brightness-display [--monitor NAME] [--no-osd] [N% | +N% | N%-]
+# With no value it prints the current brightness in percent. The laptop panel is the only
+# backlight, so --monitor is accepted and ignored; there is no on-screen display.
+set -euo pipefail
+value=""
+while (($#)); do
+  case $1 in
+    --monitor) shift ;;
+    --no-osd) ;;
+    *) value=$1 ;;
+  esac
+  shift || true
+done
+if [[ -z $value ]]; then
+  brightnessctl -m | cut -d, -f4 | tr -d '%'
+  exit 0
+fi
+[[ $value == +* ]] && value="${value#+}+"   # brightnessctl wants 5%+ rather than +5%
+brightnessctl -q set "$value"
