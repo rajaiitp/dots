@@ -1,0 +1,11 @@
+[Unit]
+Description=Capture new official FOMC statements
+
+[Timer]
+OnCalendar=*-*-* 07..21:05:10 America/New_York
+Unit=event-learning-sequence@fed.service
+Persistent=true
+AccuracySec=1s
+
+[Install]
+WantedBy=timers.target

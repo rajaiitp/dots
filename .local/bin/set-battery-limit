@@ -1,0 +1,59 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+limit="${1:-50}"
+if [[ ! "$limit" =~ ^[0-9]+$ ]] || (( limit < 5 || limit > 100 )); then
+  echo "Usage: set-battery-limit [5-100]" >&2
+  exit 2
+fi
+
+start=$((limit - 5))
+battery_dir=/sys/class/power_supply/BAT0
+start_file="$battery_dir/charge_control_start_threshold"
+end_file="$battery_dir/charge_control_end_threshold"
+service=/etc/systemd/system/thinkpad-charge-threshold.service
+
+if [[ ! -e "$start_file" || ! -e "$end_file" ]]; then
+  echo "Battery charge thresholds are not supported for BAT0." >&2
+  exit 1
+fi
+
+if (( EUID != 0 )); then
+  exec pkexec "$(readlink -f -- "$0")" "$limit"
+fi
+
+apply_thresholds() {
+  printf '0\n' > "$start_file"
+  printf '%s\n' "$limit" > "$end_file"
+  printf '%s\n' "$start" > "$start_file"
+}
+
+apply_thresholds
+
+if [[ "$(<"$start_file")" != "$start" || "$(<"$end_file")" != "$limit" ]]; then
+  echo "Firmware rejected the requested ${start}-${limit}% thresholds." >&2
+  exit 1
+fi
+
+cat > "$service" <<EOF
+[Unit]
+Description=Apply ThinkPad battery charge thresholds
+ConditionPathExists=$start_file
+ConditionPathExists=$end_file
+After=systemd-modules-load.service
+Before=multi-user.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/bin/sh -ec 'printf "0\\n" > $start_file; printf "$limit\\n" > $end_file; printf "$start\\n" > $start_file; test "\$(cat $start_file)" = $start; test "\$(cat $end_file)" = $limit'
+
+[Install]
+WantedBy=multi-user.target
+EOF
+
+systemctl daemon-reload
+systemctl enable thinkpad-charge-threshold.service >/dev/null
+systemctl restart thinkpad-charge-threshold.service
+
+printf 'Battery charging range set to %s-%s%% and enabled at boot.\n' "$start" "$limit"

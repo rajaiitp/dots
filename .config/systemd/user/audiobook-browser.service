@@ -1,0 +1,12 @@
+[Unit]
+Description=Audiobook browser (LibriVox / Internet Archive / RSS -> Audiobookshelf)
+After=network-online.target
+
+[Service]
+WorkingDirectory=%h/audiobook-browser
+ExecStart=%h/audiobook-browser/run.sh
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=default.target

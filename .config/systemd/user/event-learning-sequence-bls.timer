@@ -1,0 +1,11 @@
+[Unit]
+Description=Capture scheduled CPI and payroll releases and pre-CPI nowcasts
+
+[Timer]
+OnCalendar=Mon..Fri *-*-* 08..11:00/5:15 America/New_York
+Unit=event-learning-sequence@bls.service
+Persistent=true
+AccuracySec=1s
+
+[Install]
+WantedBy=timers.target

@@ -6,9 +6,8 @@
 # `herdr-browser theme` re-sources this file when it changes (and reloads the
 # page when light/dark flips: pages pick up the scheme when they load).
 #
-# Colours: Omarchy's qutebrowser template (~/.config/omarchy/themed/
-# qutebrowser.py.tpl, which maps theme colours onto qutebrowser's settings),
-# filled with Herdr's palette instead of Omarchy's.
+# Colours: Omarchy's qutebrowser template (theme.py.tpl here, which maps theme
+# colours onto qutebrowser's settings), filled with Herdr's palette.
 # Pages: told Herdr's scheme through prefers-color-scheme (sites with their own
 # dark mode, the Quarto previews); colors.webpage.preferred_color_scheme stays
 # "auto" so the scheme can change without a restart.
@@ -25,7 +24,7 @@ from pathlib import Path
 
 _STATE = Path(os.environ.get("XDG_STATE_HOME", Path.home() / ".local/state"))
 _THEME = _STATE / "herdr-browser/theme.json"
-_TEMPLATE = Path.home() / ".config/omarchy/themed/qutebrowser.py.tpl"
+_TEMPLATE = Path.home() / ".config/qutebrowser/theme.py.tpl"
 
 
 def _herdr_theme():

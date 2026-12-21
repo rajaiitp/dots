@@ -1,0 +1,11 @@
+[Unit]
+Description=Generate fixed-weight payroll-session closing-price forecasts
+
+[Timer]
+OnCalendar=Mon..Fri *-*-* 09:37:00 America/New_York
+Unit=event-learning-forward@forecast.service
+Persistent=true
+AccuracySec=1s
+
+[Install]
+WantedBy=timers.target

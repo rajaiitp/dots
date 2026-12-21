@@ -1,5 +1,5 @@
 theme = "Gruvbox Dark"
-config-file = ?"~/.local/state/omarchy/current/theme/ghostty.conf"
+config-file = ?"gruvbox.conf"
 
 # font-family = "JetBrains Mono"
 # font-style = Light

@@ -1,5 +1,5 @@
 -- Keep only your personal input overrides here. Uncommented settings below
--- replace Omarchy's defaults.
+-- replace the defaults (Hyprland's, and CachyOS's in cachyos/).
 
 -- Keyboard layout and options.
 -- See https://wiki.hypr.land/Configuring/Basics/Variables/#input
@@ -60,6 +60,9 @@
 hl.config({
   input = {
     kb_options = "caps:swapescape",
+    -- Key repeat: starts after 200 ms held (default 600), then 50 per second (default 25).
+    repeat_delay = 200,
+    repeat_rate = 50,
     -- Reverse physical-mouse scrolling. The touchpad setting below keeps its
     -- existing natural-scroll behavior explicitly.
     natural_scroll = true,

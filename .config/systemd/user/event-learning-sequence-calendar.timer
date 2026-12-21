@@ -1,0 +1,11 @@
+[Unit]
+Description=Refresh official BLS sequence-capture calendar
+
+[Timer]
+OnCalendar=Sun *-*-* 12:00:00 America/New_York
+Unit=event-learning-sequence@calendar.service
+Persistent=true
+AccuracySec=1s
+
+[Install]
+WantedBy=timers.target

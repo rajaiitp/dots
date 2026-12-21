@@ -9,16 +9,14 @@
 # have its own Browser tab: a window of this qutebrowser (herdr_windows.py).
 #
 # Look: Herdr's theme, light or dark and its colours (herdr_theme.py). Until
-# Herdr's theme is known, the Omarchy theme's colours:
-# ~/.config/omarchy/themed/qutebrowser.py.tpl is rendered on every Omarchy
-# theme change and sourced below.
+# Herdr's theme is known, gruvbox (gruvbox.py, sourced below).
 
 import os
 
 config.load_autoconfig(False)
 
-# --- Omarchy theme ---------------------------------------------------------
-_theme = os.path.expanduser("~/.local/state/omarchy/current/theme/qutebrowser.py")
+# --- Fallback theme --------------------------------------------------------
+_theme = os.path.expanduser("~/.config/qutebrowser/gruvbox.py")
 if os.path.exists(_theme):
     config.source(_theme)
 

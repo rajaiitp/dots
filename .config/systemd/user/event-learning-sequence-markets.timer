@@ -1,0 +1,11 @@
+[Unit]
+Description=Capture payroll-session decision-time market inputs without forecasting
+
+[Timer]
+OnCalendar=Mon..Fri *-*-* 09:35:15 America/New_York
+Unit=event-learning-sequence@markets.service
+Persistent=true
+AccuracySec=1s
+
+[Install]
+WantedBy=timers.target

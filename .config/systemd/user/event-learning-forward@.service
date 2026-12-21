@@ -1,0 +1,25 @@
+[Unit]
+Description=Event Learning fixed-weight payroll paper research (%i)
+After=event-learning-sequence@bls.service event-learning-sequence@fed.service event-learning-sequence@markets.service
+
+[Service]
+Type=oneshot
+WorkingDirectory=/home/raja/Projects/event_learning
+Environment=PYTHONPATH=/home/raja/Projects/event_learning/workspace/research/registrations/20261107T133723Z-04269b92/implementation
+Environment=PYTHONDONTWRITEBYTECODE=1
+Environment=OPENBLAS_NUM_THREADS=1
+Environment=OMP_NUM_THREADS=1
+Environment=MKL_NUM_THREADS=1
+ExecStart=/home/raja/Projects/event_learning/.venv/bin/python -m event_learning.stateful_forward --workspace /home/raja/Projects/event_learning/workspace --registration 20261107T133723Z-04269b92 step --phase %i
+TimeoutStartSec=240
+Restart=no
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=read-only
+ReadOnlyPaths=/home/raja/Projects/event_learning/workspace/sequence_capture/20261107T133625Z-48fc32db
+ReadWritePaths=/home/raja/Projects/event_learning/workspace/research/registrations/20261107T133723Z-04269b92/data
+RestrictSUIDSGID=yes
+MemoryMax=1G
+CPUQuota=100%
+UMask=0077

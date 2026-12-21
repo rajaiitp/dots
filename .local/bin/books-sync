@@ -1,0 +1,311 @@
+#!/usr/bin/env python3
+"""books-sync: two-way sync of ~/Books with the Xiaomi pad's /sdcard/Books.
+
+Runs over SSH (Tailscale) using only tar/find/sha256sum on the pad, so nothing
+needs installing there. Never deletes. When a file differs on both sides the
+newer one wins and the overwritten copy is kept under <root>/.sync-backup/.
+
+Exit status: 0 in sync, 1 error, 2 differences remain (dry-run, conflicts,
+or a one-way run that left the other direction pending).
+
+Environment: XIAOMI_SSH_HOST (xiaomi-tail), BOOKS_REMOTE (/sdcard/Books),
+BOOKS_LOCAL (~/Books).
+"""
+
+import argparse
+import fnmatch
+import hashlib
+import os
+import shlex
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+from pathlib import Path
+
+HOST = os.environ.get("XIAOMI_SSH_HOST", "xiaomi-tail")
+REMOTE = os.environ.get("BOOKS_REMOTE", "/sdcard/Books").rstrip("/")
+LOCAL = Path(os.environ.get("BOOKS_LOCAL", "~/Books")).expanduser()
+# Tool-generated state that would churn forever (Moon+ cover cache) or loop (our own bookkeeping).
+DEFAULT_EXCLUDES = [".MoonReader", ".sync-backup", ".sync-tmp-*"]
+TOL = 2  # seconds; tar stores whole-second mtimes and Android filesystems round
+
+SSH = [
+    "ssh",
+    "-o", "BatchMode=yes",
+    "-o", "ConnectTimeout=10",
+    "-o", "ControlMaster=auto",
+    "-o", f"ControlPath=/tmp/books-sync-{os.getuid()}-%C",
+    "-o", "ControlPersist=60",
+    HOST,
+]
+q = shlex.quote
+TTY = sys.stdout.isatty()
+
+
+def c(code, text):
+    return f"\033[{code}m{text}\033[0m" if TTY else text
+
+
+def die(msg, code=1):
+    print(c("31", f"books-sync: {msg}"), file=sys.stderr)
+    sys.exit(code)
+
+
+def human(n):
+    for unit in ("B", "KB", "MB", "GB"):
+        if n < 1024 or unit == "GB":
+            return f"{n:.0f} {unit}" if unit == "B" else f"{n:.1f} {unit}"
+        n /= 1024
+
+
+def ssh(cmd, data=None):
+    r = subprocess.run(SSH + [cmd], input=data, capture_output=True)
+    if r.returncode:
+        die(f"remote command failed ({r.returncode}): {r.stderr.decode(errors='replace').strip()}")
+    return r.stdout
+
+
+def pipe(producer, consumer, feed=None):
+    """producer | consumer, optionally writing `feed` to producer's stdin."""
+    p1 = subprocess.Popen(producer, stdin=subprocess.PIPE if feed is not None else None, stdout=subprocess.PIPE)
+    p2 = subprocess.Popen(consumer, stdin=p1.stdout, stderr=subprocess.PIPE)
+    p1.stdout.close()
+    if feed is not None:
+        p1.stdin.write(feed)
+        p1.stdin.close()
+    err = p2.communicate()[1]
+    p1.wait()
+    if p1.returncode or p2.returncode:
+        die(f"transfer failed (producer {p1.returncode}, consumer {p2.returncode}): {err.decode(errors='replace').strip()}")
+
+
+def nul(paths):
+    return b"".join(os.fsencode(p) + b"\0" for p in paths)
+
+
+def excluded(path, patterns):
+    parts = Path(path).parts
+    return any(fnmatch.fnmatch(path, pat) or any(fnmatch.fnmatch(part, pat) for part in parts) for pat in patterns)
+
+
+def list_local(patterns):
+    out = {}
+    for root, dirs, files in os.walk(LOCAL):
+        rel_root = os.path.relpath(root, LOCAL)
+        dirs[:] = [d for d in dirs if not excluded(os.path.normpath(os.path.join(rel_root, d)), patterns)]
+        for name in files:
+            full = os.path.join(root, name)
+            rel = os.path.normpath(os.path.relpath(full, LOCAL))
+            if excluded(rel, patterns) or os.path.islink(full):
+                continue
+            st = os.stat(full)
+            out[rel] = (st.st_size, int(st.st_mtime))
+    return out
+
+
+def list_remote(patterns):
+    raw = ssh(f"cd {q(REMOTE)} && find . -type f -printf '%s\\t%T@\\t%P\\0'")
+    out = {}
+    for rec in raw.split(b"\0"):
+        if not rec:
+            continue
+        size, mtime, path = os.fsdecode(rec).split("\t", 2)
+        if not excluded(path, patterns):
+            out[path] = (int(size), int(float(mtime)))
+    return out
+
+
+def sha_local(path):
+    h = hashlib.sha256()
+    with open(LOCAL / path, "rb") as f:
+        for chunk in iter(lambda: f.read(1 << 20), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def sha_remote(paths):
+    if not paths:
+        return {}
+    script = f"cd {q(REMOTE)} && xargs -0 -n1 sh -c 'sha256sum < \"$1\" | cut -d\" \" -f1' _"
+    lines = ssh(script, nul(paths)).decode().split()
+    if len(lines) != len(paths):
+        die("could not hash all remote files")
+    return dict(zip(paths, lines))
+
+
+def make_plan(L, R, checksum=False):
+    """Compare listings. Returns push, pull, conflicts (lists of (path, kind)), touch (same content), same-count."""
+    push, pull, conflicts, touch = [], [], [], []
+    same = 0
+    cands = []
+
+    def newer_wins(p):
+        (_, lm), (_, rm) = L[p], R[p]
+        if abs(lm - rm) <= TOL:
+            conflicts.append((p, "differs, same timestamp"))
+        elif lm > rm:
+            push.append((p, "update"))
+        else:
+            pull.append((p, "update"))
+
+    for p in sorted(set(L) | set(R)):
+        if p not in R:
+            push.append((p, "new"))
+        elif p not in L:
+            pull.append((p, "new"))
+        elif L[p][0] != R[p][0]:
+            newer_wins(p)
+        elif abs(L[p][1] - R[p][1]) <= TOL and not checksum:
+            same += 1
+        else:
+            cands.append(p)  # same size and (different mtime or --checksum): look at the bytes
+    if cands:
+        rh = sha_remote(cands)
+        for p in cands:
+            if sha_local(p) == rh[p]:
+                same += 1
+                touch.append(p)
+            else:
+                newer_wins(p)
+    return push, pull, conflicts, touch, same
+
+
+def backup_local(paths, stamp):
+    for p in paths:
+        dest = LOCAL / ".sync-backup" / stamp / p
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(LOCAL / p, dest)
+
+
+def do_pull(items, R, stamp):
+    paths = [p for p, _ in items]
+    backup_local([p for p, k in items if k == "update"], stamp)
+    stage = Path(tempfile.mkdtemp(prefix=".sync-tmp-", dir=LOCAL))
+    try:
+        pipe(SSH + [f"cd {q(REMOTE)} && tar -cf - --null -T -"],
+             ["tar", "-C", str(stage), "-xf", "-", "--no-same-owner", "--no-same-permissions"], nul(paths))
+        for p in paths:  # verify before anything is replaced
+            f = stage / p
+            if not f.is_file() or f.stat().st_size != R[p][0]:
+                die(f"incomplete transfer for {p!r}; nothing was replaced for it")
+        for p in paths:
+            dest = LOCAL / p
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            os.replace(stage / p, dest)
+    finally:
+        shutil.rmtree(stage, ignore_errors=True)
+
+
+def do_push(items, L, stamp):
+    paths = [p for p, _ in items]
+    overwrites = [p for p, k in items if k == "update"]
+    stage = f"{REMOTE}/.sync-tmp-{stamp}"
+    if overwrites:
+        bdir = f"{REMOTE}/.sync-backup/{stamp}"
+        ssh(f"mkdir -p {q(bdir)} && cd {q(REMOTE)} && xargs -0 cp --parents -p -t {q(bdir)}", nul(overwrites))
+    pipe(["tar", "-C", str(LOCAL), "--null", "-T", "-", "-cf", "-"],
+         SSH + [f"mkdir -p {q(stage)} && tar -C {q(stage)} -xf - --no-same-owner --no-same-permissions"], nul(paths))
+    mover = (
+        f"R={q(REMOTE)}; S={q(stage)}; cd \"$S\" || exit 1; "
+        "find . -type f -print0 | while IFS= read -r -d '' f; do f=${f#./}; "
+        "mkdir -p \"$R/$(dirname \"$f\")\" && mv -f \"$f\" \"$R/$f\" || exit 1; done; "
+        "cd / && rm -rf \"$S\""
+    )
+    ssh(f"bash -c {q(mover)}")
+
+
+def show(title, items, L, R, arrow):
+    if not items:
+        return
+    print(c("1", f"{title} ({len(items)})"))
+    for p, kind in items:
+        size = (L if arrow == "->" else R).get(p, (0, 0))[0]
+        print(f"  {arrow} {p}  {c('2', f'[{kind}, {human(size)}]')}")
+
+
+def main():
+    ap = argparse.ArgumentParser(description="Sync ~/Books <-> Xiaomi pad /sdcard/Books (never deletes).")
+    ap.add_argument("-n", "--dry-run", action="store_true", help="show what would change, change nothing")
+    g = ap.add_mutually_exclusive_group()
+    g.add_argument("--pull", action="store_true", help="pad -> laptop only")
+    g.add_argument("--push", action="store_true", help="laptop -> pad only")
+    ap.add_argument("-c", "--checksum", action="store_true",
+                    help="compare file contents (sha256) instead of trusting size+timestamp; slower")
+    ap.add_argument("-x", "--exclude", action="append", default=[], metavar="PATTERN",
+                    help="extra glob to skip (matches any path component); repeatable")
+    ap.add_argument("--all", action="store_true", help=f"do not apply the default excludes ({', '.join(DEFAULT_EXCLUDES)})")
+    args = ap.parse_args()
+
+    patterns = ([] if args.all else list(DEFAULT_EXCLUDES)) + args.exclude
+    if not LOCAL.is_dir():
+        die(f"local folder {LOCAL} does not exist")
+
+    print(f"{c('1', 'books-sync')}  {LOCAL}  <->  {HOST}:{REMOTE}" + (c("33", "  (dry run)") if args.dry_run else ""))
+    print(c("2", f"excluding: {', '.join(patterns) or 'nothing'}  |  never deletes"))
+    try:
+        ssh(f"test -d {q(REMOTE)}")
+    except SystemExit:
+        die(f"cannot reach {HOST} or {REMOTE} is missing (is the pad awake and on Tailscale?)")
+
+    if not args.dry_run:  # leftovers from an interrupted run
+        for old in LOCAL.glob(".sync-tmp-*"):
+            shutil.rmtree(old, ignore_errors=True)
+        ssh(f"cd {q(REMOTE)} && rm -rf .sync-tmp-*")
+
+    L, R = list_local(patterns), list_remote(patterns)
+    push, pull, conflicts, touch, same = make_plan(L, R, args.checksum)
+    print(f"laptop {len(L)} files | pad {len(R)} files | identical {same}")
+
+    do_push_set = [] if args.pull else push
+    do_pull_set = [] if args.push else pull
+    show("Pull from pad", pull, L, R, "<-")
+    show("Push to pad", push, L, R, "->")
+    if conflicts:
+        print(c("33", f"Conflicts, skipped ({len(conflicts)})"))
+        for p, why in conflicts:
+            print(f"  ! {p}  [{why}]")
+
+    pending = push + pull
+    if not pending and not conflicts:
+        print(c("32", f"In sync: {same} files identical."))
+        if touch and not args.dry_run:
+            for p in touch:
+                os.utime(LOCAL / p, (R[p][1], R[p][1]))
+        return 0
+    if args.dry_run:
+        return 2
+    if not pending:  # only conflicts: nothing to transfer
+        print(c("33", "Nothing to transfer; resolve the conflict(s) above by touching the file you want to keep."))
+        return 2
+
+    stamp = time.strftime("%Y%m%d-%H%M%S")
+    if do_pull_set:
+        do_pull(do_pull_set, R, stamp)
+    if do_push_set:
+        do_push(do_push_set, L, stamp)
+    for p in touch:
+        os.utime(LOCAL / p, (R[p][1], R[p][1]))
+
+    # Verify by looking again rather than trusting the transfer.
+    L, R = list_local(patterns), list_remote(patterns)
+    push, pull, conflicts, _, same = make_plan(L, R, args.checksum)
+    left = ([] if args.pull else push) + ([] if args.push else pull)
+    if not left and not conflicts and not (args.pull and push) and not (args.push and pull):
+        print(c("32", f"Done. In sync: {same} files identical."))
+        return 0
+    if left:
+        print(c("31", f"{len(left)} file(s) still differ after sync:"))
+        for p, k in left:
+            print(f"  ? {p}")
+        return 1
+    print(c("33", f"Done. {same} identical; {len(push) + len(pull)} pending the other way, {len(conflicts)} conflict(s)."))
+    return 2
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main())
+    except KeyboardInterrupt:
+        die("interrupted (staging folders are cleaned on the next run)", 130)

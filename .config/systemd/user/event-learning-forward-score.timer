@@ -1,0 +1,11 @@
+[Unit]
+Description=Score completed payroll paper forecasts without changing them
+
+[Timer]
+OnCalendar=Mon..Fri *-*-* 16:20:00 America/New_York
+Unit=event-learning-forward@score.service
+Persistent=true
+AccuracySec=1s
+
+[Install]
+WantedBy=timers.target

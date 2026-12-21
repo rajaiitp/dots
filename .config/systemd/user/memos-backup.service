@@ -1,0 +1,6 @@
+[Unit]
+Description=Back up Memos to Google Drive
+
+[Service]
+Type=oneshot
+ExecStart=%h/memos/backup.sh

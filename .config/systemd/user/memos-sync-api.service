@@ -1,0 +1,11 @@
+[Unit]
+Description=Memos Drive-sync status API (port 5231)
+After=network-online.target
+
+[Service]
+ExecStart=/usr/bin/python3 %h/memos/sync-api.py
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=default.target

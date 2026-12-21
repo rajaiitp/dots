@@ -1,0 +1,11 @@
+#!/bin/sh
+# Run a Microsoft Intune program with an Ubuntu 24.04 os-release, since Intune
+# refuses other distributions. Only this process (and its children) sees Ubuntu;
+# the rest of the system keeps the real /etc/os-release.
+u=/opt/microsoft/intune/share/os-release
+# intune-portal and intune-agent build the enrollment CSR with X509_REQ_set_version(req, 2);
+# OpenSSL >= 3.4 rejects anything but 0 (RFC 2986). The shim rewrites it to 0
+# (source: ~/.local/lib/intune/openssl_shim.c, from github.com/sverrejoh/intune-portal-bin).
+shim="$HOME/.local/lib/intune/openssl_shim.so"
+[ -r "$shim" ] && export LD_PRELOAD="$shim${LD_PRELOAD:+:$LD_PRELOAD}"
+exec /usr/bin/bwrap --dev-bind / / --ro-bind "$u" /etc/os-release --ro-bind "$u" /usr/lib/os-release "$@"

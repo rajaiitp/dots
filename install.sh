@@ -736,12 +736,9 @@ setup_symlinks() {
     # Link selected configuration directories; runtime state stays outside git.
     # opencode is intentionally excluded — the live version is a dev tree
     # with node_modules, not something to check in.
-    local -a dirs=()
+    local -a dirs=(tmux mise)
     component_is_selected core_git && dirs+=(git)
     component_is_selected nvim_editor && dirs+=(nvim)
-    if app_is_selected desktop || app_is_selected network || app_is_selected cast; then
-        dirs+=(scripts)
-    fi
     component_is_selected tuios_config && dirs+=(tuios)
     component_is_selected tuicr_skill && dirs+=(tuicr)
     component_is_selected terminal_wezterm && dirs+=(wezterm)
@@ -753,9 +750,8 @@ setup_symlinks() {
     component_is_selected herdr_config && dirs+=(herdr herdr-app herdr-core plannotator-tui)
     component_is_selected herdr_resume && dirs+=(herdr-resume)
     if app_is_selected desktop; then
-        # Linux/Wayland desktop
-        dirs+=(fuzzel hypr waybar qutebrowser)
-        [[ -d "$DOTS/.config/dunst" ]] && dirs+=(dunst)
+        # Hyprland with the Noctalia shell (CachyOS), audio fixes, viewers
+        dirs+=(hypr noctalia qutebrowser mddog pipewire wireplumber)
     fi
 
     # Bash 3.2 treats an empty local array as unset under `set -u`.
@@ -771,10 +767,15 @@ setup_symlinks() {
         link "$DOTS/.local/share/applications/wezterm.desktop" "$HOME/.local/share/applications/wezterm.desktop"
     fi
 
-    # active.ini is intentionally ignored because it is generated from a
-    # preset. Seed it after linking so a fresh checkout has a working fuzzel.
-    if app_is_selected desktop && [[ -x "$DOTS/.config/scripts/desktop/fuzzel_theme.sh" ]]; then
-        run "\"$DOTS/.config/scripts/desktop/fuzzel_theme.sh\" gruvbox-dark"
+    step "symlinks: single files"
+    # Personal scripts, and user services: linked only; enable with
+    # `systemctl --user enable --now UNIT` where the project exists.
+    local f
+    for f in "$DOTS"/.config/starship.toml "$DOTS"/.local/bin/* "$DOTS"/.config/systemd/user/*; do
+        [[ -f $f ]] && link "$f" "$HOME/${f#"$DOTS"/}"
+    done
+    if app_is_selected desktop; then
+        link "$DOTS/.config/xdg-terminals.list" "$HOME/.config/xdg-terminals.list"
     fi
 
 }
@@ -964,6 +965,11 @@ uninstall_symlinks() {
         unlink_managed "$DOTS/mimeapps.list" "$HOME/.config/mimeapps.list"
         desktop=1
     fi
+    local f
+    for f in "$DOTS"/.config/starship.toml "$DOTS"/.config/xdg-terminals.list "$DOTS"/.local/bin/* "$DOTS"/.config/systemd/user/*; do
+        [[ -f $f ]] && unlink_managed "$f" "$HOME/${f#"$DOTS"/}"
+    done
+    dirs+=(tmux mise)
     component_is_selected core_git && dirs+=(git)
     component_is_selected nvim_editor && dirs+=(nvim)
     component_is_selected terminal_wezterm && dirs+=(wezterm)
@@ -976,8 +982,7 @@ uninstall_symlinks() {
     if app_is_selected network; then
         network=1
     fi
-    if (( desktop || network )) || component_is_selected cast_catt; then dirs+=(scripts); fi
-    if (( desktop )); then dirs+=(fuzzel hypr waybar dunst); fi
+    if (( desktop )); then dirs+=(hypr noctalia qutebrowser mddog pipewire wireplumber); fi
 
     local d
     # Bash 3.2 treats an empty local array as unset under `set -u`.

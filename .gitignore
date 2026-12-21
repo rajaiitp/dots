@@ -101,3 +101,11 @@ __pycache__/
 
 # pi runtime state
 .pi/agent/crashes.json
+
+# --- Written by apps, not config ---
+.config/tuios/.reload-themes
+.config/tmux/plugins/
+.pi/agent/pi-web-access/last-seen-version.json
+# pi's own copies of fd and rg (it downloads them when they are missing)
+.pi/agent/bin/fd
+.pi/agent/bin/rg
