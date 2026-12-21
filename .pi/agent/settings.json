@@ -16,7 +16,8 @@
     "npm:pi-web-access",
     "npm:pi-opencode-free",
     "npm:pi-zcode-provider@0.1.0",
-    "npm:@llblab/pi-claude-usage"
+    "npm:@llblab/pi-claude-usage",
+    "npm:@juicesharp/rpiv-btw@2.16.0"
   ],
   "theme": "kanagawa",
   "tuiMode": "regular",
@@ -37,7 +38,7 @@
     "{\"source\":\"npm:@eko24ive/pi-ask\",\"scope\":\"user\"}": "1.2.0",
     "{\"source\":\"npm:pi-subagents@0.83.0\",\"scope\":\"user\"}": "0.83.0",
     "{\"source\":\"npm:pi-powerline-footer\",\"scope\":\"user\"}": "0.22.0",
-    "{\"source\":\"npm:pi-web-access\",\"scope\":\"user\"}": "0.48.0",
+    "{\"source\":\"npm:pi-web-access\",\"scope\":\"user\"}": "0.49.0",
     "{\"source\":\"npm:@llblab/pi-claude-usage\",\"scope\":\"user\"}": "0.2.5"
   },
   "compaction": {
