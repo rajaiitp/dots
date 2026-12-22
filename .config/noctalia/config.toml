@@ -86,7 +86,7 @@ wallpaper_scheme = "m3-tonal-spot"
 [bar.default]
 # Power at the left end; date, Wi-Fi, volume, battery, CPU and RAM together in the centre.
 start = [ "session", "launcher", "wallpaper", "workspaces" ]
-center = [ "clock", "network", "volume", "battery", "cpu", "ram" ]
+center = [ "clock", "date-gap", "network", "volume", "battery", "cpu", "ram" ]
 end = [ "media", "tray", "notifications", "clipboard", "bluetooth", "brightness", "control-center" ]
 margin_ends = 0
 radius = 0
@@ -99,8 +99,13 @@ radius_bottom_right = 0
 [widget.clock]
 format = "{:%a %d %b %H:%M}"
 
-# Quieter bar: icons only, labels show on hover (peek); media only while a player is open.
-# Battery keeps its percentage.
+# A gap between the date and the icons after it.
+[widget.date-gap]
+type = "spacer"
+length = 24
+
+# Quieter bar: icons only, labels show on hover (peek); media only while a player is open,
+# and its title only on hover. Battery keeps its percentage.
 [widget.network]
 peek = true
 
@@ -112,6 +117,7 @@ peek = true
 
 [widget.media]
 hide_when_no_media = true
+peek = true
 
 # CPU use and RAM used: icon and number, no gauge. A fixed minimum width keeps the
 # centre group from shifting as the numbers change.
