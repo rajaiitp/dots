@@ -1,38 +1,41 @@
-# --- OS / editor cruft ---
-.DS_Store
+# --- Editor cruft ---
 *.swp
 *.tmp
 *~
 
-# --- Neovim plugin/runtime state ---
-.config/nvim/lazy-lock.json
-.config/theme-mode
-
-# --- Never commit these: LSP/tool binaries & test sandboxes ---
-# (these previously bloated git history to 110M)
-.config/.repro/
+# --- Never commit: LSP/tool binaries (once bloated git history to 110M) ---
 **/mason/
-.xmonad/
-scripts/extras/
 
-# Omarchy and Hyprland migration backups are stored outside the repository.
-.config/omarchy/*.bak.*
-.config/hypr/*.bak.*
+# --- Backups, secrets, build output ---
+*.bak
+*.bak.*
+*.bak-*
+auth.json
+__pycache__/
+*.pyc
+**/node_modules/
 
+# --- pi: runtime state and caches ---
 .pi/agent/extensions/*/logs/
 .pi/agent/sessions/
 .pi/agent/powerline-footer/
 .pi/agent/auth.json
-.pi/agent/auth.json.bak
-.pi/agent/settings.json.bak
+.pi/agent/settings.json.pre-*
 .pi/agent/model-modes.log
 .pi/agent/pi-quota-status/
 .pi/agent/models-store.json
-.pi/agent/extensions/permission-gate.ts
 .pi/agent/missions/
 .pi/agent/tmp/
 .pi/agent/web-search-cache/
-.pi/agent/settings.json.pre-*
+.pi/web-search-cache/
+.pi/agent/crashes.json
+.pi/agent/mcp-cache.json
+.pi/agent/run-history.jsonl
+.pi/agent/pi-subagents/last-seen-version.json
+.pi/agent/pi-web-access/last-seen-version.json
+# pi's own copies of fd and rg (it downloads them when they are missing)
+.pi/agent/bin/fd
+.pi/agent/bin/rg
 
 # --- Herdr: the folders are linked whole; git keeps only personal config ---
 # herdr: logs, sockets and saved sessions.
@@ -81,31 +84,6 @@ scripts/extras/
 .config/herdr-app/**/*.reset-*
 .config/herdr-app/**/*.old-*
 
-# Omarchy runtime locks.
-.config/omarchy/defaults/*.lock
-
-# --- Generic backup/secret guards ---
-*.bak
-*.bak.*
-*.bak-*
-auth.json
-__pycache__/
-*.pyc
-**/node_modules/
-
-# --- tuxedo personal task data (not config) ---
-/todo.txt
-/done.txt
-/inbox.txt
-/inbox.txt.tuxedo-lock
-
-# pi runtime state
-.pi/agent/crashes.json
-
-# --- Written by apps, not config ---
+# --- Other app-written files ---
 .config/tuios/.reload-themes
 .config/tmux/plugins/
-.pi/agent/pi-web-access/last-seen-version.json
-# pi's own copies of fd and rg (it downloads them when they are missing)
-.pi/agent/bin/fd
-.pi/agent/bin/rg

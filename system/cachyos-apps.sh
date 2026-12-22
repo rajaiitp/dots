@@ -4,11 +4,11 @@
 # out; the full Omarchy list is in ~/omarchy-archive-20261221/packages-explicit.txt.
 # Re-runnable.
 #
-#   sudo ./cachyos-apps.sh
+#   sudo system/cachyos-apps.sh
 set -Eeuo pipefail
 
 USER_NAME=raja
-ARCHIVE=/home/$USER_NAME/omarchy-archive-20261221/omarchy-root-files.tar.zst
+UNITS=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/units
 
 die() { printf 'ERROR: %s\n' "$*" >&2; exit 1; }
 log() { printf '\n==> %s\n' "$*"; }
@@ -45,21 +45,21 @@ for p in "${AUR[@]}"; do
   pacman -U --noconfirm "$d"/*.pkg.tar.zst
 done
 
-log "Your own system services from Omarchy"
-tmp=$(mktemp -d)
-tar --zstd -xf "$ARCHIVE" -C "$tmp" \
-  etc/systemd/system/thinkpad-charge-threshold.service etc/systemd/system/ath11k-sleep.service \
-  etc/ufw/user.rules etc/ufw/user6.rules
+log "Your own system services (system/units)"
 # Battery charge thresholds 45-50 %; Wi-Fi driver (ath11k) unloaded before sleep.
-install -m644 "$tmp"/etc/systemd/system/thinkpad-charge-threshold.service /etc/systemd/system/
-install -m644 "$tmp"/etc/systemd/system/ath11k-sleep.service /etc/systemd/system/
+install -m644 "$UNITS"/thinkpad-charge-threshold.service "$UNITS"/ath11k-sleep.service /etc/systemd/system/
 systemctl daemon-reload
 systemctl enable --now thinkpad-charge-threshold.service
 systemctl enable ath11k-sleep.service
 
-log "Firewall: Omarchy's rules (deny incoming; allow LocalSend, Docker DNS, Waydroid)"
-install -m640 "$tmp"/etc/ufw/user.rules "$tmp"/etc/ufw/user6.rules /etc/ufw/
-rm -rf "$tmp"
+log "Firewall: deny incoming; allow LocalSend and Docker's DNS"
+ufw default deny incoming >/dev/null
+ufw default allow outgoing >/dev/null
+ufw allow 53317/tcp comment LocalSend >/dev/null
+ufw allow 53317/udp comment LocalSend >/dev/null
+for net in 172.16.0.0/12 192.168.0.0/16; do
+  ufw allow proto udp from "$net" to 172.17.0.1 port 53 comment allow-docker-dns >/dev/null
+done
 ufw --force enable
 systemctl enable ufw.service
 

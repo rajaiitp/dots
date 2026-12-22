@@ -1,11 +1,5 @@
 # Zsh interactive configuration. Plugin declarations live in ~/.zimrc.
 
-# GUI-specific mux sockets are ephemeral. The launchd-managed persistent mux is
-# the canonical target for CLI commands from restored terminal sessions.
-if [[ ${WEZTERM_UNIX_SOCKET:-} == */gui-sock-* ]]; then
-  unset WEZTERM_UNIX_SOCKET
-fi
-
 # SSH agent (reuse a live agent; discard stale inherited sockets).
 if [[ -o interactive && -t 0 ]]; then
   if [[ -n ${SSH_AUTH_SOCK:-} ]] && ! ssh-add -l >/dev/null 2>&1; then
@@ -66,11 +60,6 @@ if [[ -n ${TUIOS_PANE_ID:-} && -r ${GHOSTTY_RESOURCES_DIR:-}/shell-integration/z
   source "$GHOSTTY_RESOURCES_DIR/shell-integration/zsh/ghostty-integration"
 fi
 
-# Homebrew (Linux).
-if [[ -x /home/linuxbrew/.linuxbrew/bin/brew ]]; then
-  eval "$(/home/linuxbrew/.linuxbrew/bin/brew shellenv)"
-fi
-
 export EDITOR=nvim
 export FZF_DEFAULT_OPTS='--layout=reverse'
 
@@ -90,10 +79,8 @@ tuios() {
 export BLINKA_FT232H=1
 path=(
   "$HOME/go/bin"
-  "$HOME/.bun/bin"
   "$HOME/.local/bin"
   "$HOME/.npm-global/bin"
-  "$HOME/bin"
   $path
 )
 typeset -U path PATH
@@ -108,8 +95,7 @@ HISTSIZE=10000
 SAVEHIST=10000
 HISTFILE="${ZDOTDIR:-$HOME}/.zsh_history"
 
-# Zimfw initializes Zsh completion. Load it before SDKMAN so SDKMAN reuses the
-# existing completion system instead of calling compinit a second time.
+# Zimfw initializes Zsh completion.
 # Guard against re-sourcing ~/.zshrc: zim's completion module warns (and calls
 # compinit twice) if completion was already initialized in this shell. Use
 # `exec zsh` to fully reload; this guard keeps `source ~/.zshrc` quiet too.
@@ -121,11 +107,6 @@ if [[ -z ${_zim_initialized:-} && -r ${ZIM_HOME}/zimfw.zsh ]]; then
   [[ -r ${ZIM_HOME}/init.zsh ]] && source "${ZIM_HOME}/init.zsh" && typeset -g _zim_initialized=1
 fi
 bindkey -e
-
-export SDKMAN_DIR="$HOME/.sdkman"
-[[ -s "$HOME/.sdkman/bin/sdkman-init.sh" ]] && source "$HOME/.sdkman/bin/sdkman-init.sh"
-
-if command -v wt >/dev/null 2>&1; then eval "$(command wt config shell init zsh)"; fi
 
 # Purge unavailable zoxide entries when a new interactive shell starts. A
 # shell inside ~/Worktrees registers only that linked worktree's Git root so

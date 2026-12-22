@@ -7,15 +7,9 @@ local function get_api_key()
     local env_key = vim.env.GEMINI_API_KEY or vim.env.GOOGLE_API_KEY
     if env_key and env_key ~= "" then return env_key end
 
-    local key = vim.fn.systemlist({
-        "security",
-        "find-generic-password",
-        "-s",
-        "gemini-api-key",
-        "-a",
-        vim.env.USER,
-        "-w",
-    })[1]
+    -- The desktop keyring (gnome-keyring); store the key with
+    -- secret-tool store --label='Gemini API key' service gemini-api-key
+    local key = vim.fn.systemlist({ "secret-tool", "lookup", "service", "gemini-api-key" })[1]
 
     if vim.v.shell_error == 0 and key and key ~= "" then return key end
     return nil
@@ -111,7 +105,7 @@ function M.answer_current_prompt()
         render_block(buf, prompt_row, {
             "_Gemini API key not found._",
             "",
-            "Set `GEMINI_API_KEY` or save `gemini-api-key` in macOS Keychain.",
+            "Set `GEMINI_API_KEY`, or store it in the keyring: `secret-tool store --label='Gemini API key' service gemini-api-key`.",
         })
         return
     end

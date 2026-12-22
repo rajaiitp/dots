@@ -110,8 +110,8 @@ Current=cachyos-softgrey
 EOF
 systemctl enable sddm.service
 
-# 6. CachyOS first in the firmware boot order (Omarchy was removed on 21 Dec 2026 with
-#    remove-omarchy.sh). The order before is saved below.
+# 6. CachyOS first in the firmware boot order (Omarchy was removed on 21 Dec 2026).
+#    The order before is saved below.
 # Capture first: awk's early exit would close the pipe, and pipefail would end the script.
 efi=$(efibootmgr)
 entry=$(awk '/ CachyOS\t|\* CachyOS/{x=$1; sub(/^Boot/,"",x); sub(/\*.*/,"",x); print x; exit}' <<<"$efi")
