@@ -22,6 +22,8 @@ machine itself.
   - `cachyos-apps.sh`: CLI tools, services, firewall, and the units in
     `system/units/` (battery thresholds 45-50 %, Wi-Fi driver unload before sleep).
   - `install-internal-rescue.sh`: the encrypted rescue system on its own partition.
+  - `add-disk-swap.sh`: 8 GB swapfile in its own `@swap` subvolume, used after
+    zram fills, so systemd-oomd doesn't kill apps when the fleets' jobs take RAM.
 
 ## Use
 
