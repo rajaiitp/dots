@@ -84,6 +84,10 @@ wallpaper_scheme = "m3-tonal-spot"
 
 # Full-width bar with square corners (Noctalia's floats 100 px from each end, rounded).
 [bar.default]
+# Power at the left end; date, Wi-Fi, volume and battery together in the centre.
+start = [ "session", "launcher", "wallpaper", "workspaces" ]
+center = [ "clock", "network", "volume", "battery" ]
+end = [ "media", "tray", "notifications", "clipboard", "bluetooth", "brightness", "control-center" ]
 margin_ends = 0
 radius = 0
 radius_top_left = 0
