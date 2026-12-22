@@ -84,9 +84,9 @@ wallpaper_scheme = "m3-tonal-spot"
 
 # Full-width bar with square corners (Noctalia's floats 100 px from each end, rounded).
 [bar.default]
-# Power at the left end; date, Wi-Fi, volume and battery together in the centre.
+# Power at the left end; date, Wi-Fi, volume, battery, CPU and RAM together in the centre.
 start = [ "session", "launcher", "wallpaper", "workspaces" ]
-center = [ "clock", "network", "volume", "battery" ]
+center = [ "clock", "network", "volume", "battery", "cpu", "ram" ]
 end = [ "media", "tray", "notifications", "clipboard", "bluetooth", "brightness", "control-center" ]
 margin_ends = 0
 radius = 0
@@ -112,6 +112,20 @@ peek = true
 
 [widget.media]
 hide_when_no_media = true
+
+# CPU use and RAM used: icon and number, no gauge. A fixed minimum width keeps the
+# centre group from shifting as the numbers change.
+[widget.cpu]
+type = "sysmon"
+stat = "cpu_usage"
+visualization = "none"
+label_min_width = 30
+
+[widget.ram]
+type = "sysmon"
+stat = "ram_used"
+visualization = "none"
+label_min_width = 56
 
 # CachyOS's wallpapers (cachyos-wallpapers); the theme takes its colours from the wallpaper.
 [wallpaper]
