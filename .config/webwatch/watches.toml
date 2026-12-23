@@ -1,0 +1,2 @@
+# webwatch watch list: `webwatch --help` explains the keys; `webwatch add NAME URL` appends one.
+# webwatch.timer checks the due watches every 30 minutes and notifies on a change.

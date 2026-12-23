@@ -1,0 +1,355 @@
+#!/usr/bin/env python3
+"""webwatch: watch web pages for changes and say when one changes.
+
+The watch list is ~/.config/webwatch/watches.toml:
+
+    [[watch]]
+    name = "iex-dam-reports"            # letters, digits, . _ -
+    url = "https://example.in/reports"
+    every = "6h"                        # optional; default: every run (30 min)
+    match = 'Reports(.*?)Footer'        # optional regex: only its first group (or match) is compared
+    ignore = ['\\d+ visitors', 'Updated .*']  # optional regexes: lines that match are dropped
+    browser = true                      # optional: render with Lightpanda (JS pages); else plain HTTP
+    select = "main table"               # optional, browser only: compare this CSS selector's text
+
+    webwatch run [NAME...]     check the watches that are due (named ones: due or not)
+    webwatch list              every watch, its last check and last change
+    webwatch diff NAME         the last change seen
+    webwatch add NAME URL [--browser] [--select CSS] [--every DUR] [--match RE]
+    webwatch rm NAME           remove a watch and what it saved
+
+webwatch.timer runs `webwatch run` every 30 minutes. A watch's first check saves a
+baseline. A later change writes a diff to ~/.local/state/webwatch/NAME.diff and sends a
+desktop notification; so does the third fetch failure in a row. Browser watches run the
+page's scripts in Lightpanda (`lightpanda fetch`, headless, telemetry off), one page at a time.
+Exit status: 0, or 1 if any watch failed.
+"""
+
+import argparse
+import datetime as dt
+import difflib
+import fcntl
+import json
+import os
+import re
+import subprocess
+import sys
+import tomllib
+import urllib.error
+import urllib.request
+from html.parser import HTMLParser
+from pathlib import Path
+
+CONF = Path(os.environ.get("XDG_CONFIG_HOME", Path.home() / ".config")) / "webwatch" / "watches.toml"
+STATE = Path(os.environ.get("XDG_STATE_HOME", Path.home() / ".local/state")) / "webwatch"
+UA = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 Safari/537.36"
+NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
+
+
+def now() -> dt.datetime:
+    return dt.datetime.now().astimezone()
+
+
+def parse_every(s: str | None) -> dt.timedelta | None:
+    if not s:
+        return None
+    m = re.fullmatch(r"\s*(\d+)\s*([smhd])\s*", s)
+    if not m:
+        raise SystemExit(f"webwatch: every={s!r}: use a number and s, m, h or d (e.g. 6h)")
+    n, unit = int(m[1]), m[2]
+    return dt.timedelta(**{{"s": "seconds", "m": "minutes", "h": "hours", "d": "days"}[unit]: n})
+
+
+def ago(iso: str | None) -> str:
+    if not iso:
+        return "never"
+    secs = int((now() - dt.datetime.fromisoformat(iso)).total_seconds())
+    for size, unit in ((86400, "d"), (3600, "h"), (60, "m")):
+        if secs >= size:
+            return f"{secs // size}{unit} ago"
+    return f"{secs}s ago"
+
+
+# ---- fetching ---------------------------------------------------------------
+
+class Text(HTMLParser):
+    """The visible text of an HTML page, one block element per line."""
+    SKIP = {"script", "style", "noscript", "template", "svg"}  # <head> stays: its <title> is text
+    BLOCK = {"p", "div", "br", "li", "tr", "td", "th", "h1", "h2", "h3", "h4", "h5", "h6", "section",
+             "article", "header", "footer", "table", "ul", "ol", "dd", "dt", "pre", "blockquote",
+             "nav", "option", "label", "title"}
+
+    def __init__(self):
+        super().__init__(convert_charrefs=True)
+        self.parts: list[str] = []
+        self.skip = 0
+
+    def handle_starttag(self, tag, attrs):
+        if tag in self.SKIP:
+            self.skip += 1
+        elif tag in self.BLOCK:
+            self.parts.append("\n")
+
+    def handle_endtag(self, tag):
+        if tag in self.SKIP:
+            self.skip = max(0, self.skip - 1)
+        elif tag in self.BLOCK:
+            self.parts.append("\n")
+
+    def handle_data(self, data):
+        if not self.skip:
+            self.parts.append(data)
+
+    def text(self) -> str:
+        lines = (re.sub(r"\s+", " ", line).strip() for line in "".join(self.parts).split("\n"))
+        return "\n".join(line for line in lines if line)
+
+
+def fetch_http(url: str) -> str:
+    req = urllib.request.Request(url, headers={"User-Agent": UA, "Accept-Language": "en-IN,en;q=0.8",
+                                               "Accept": "text/html,application/xhtml+xml,*/*;q=0.8"})
+    with urllib.request.urlopen(req, timeout=30) as resp:
+        body = resp.read().decode(resp.headers.get_content_charset() or "utf-8", errors="replace")
+        kind = resp.headers.get_content_type()
+    if "html" not in kind:
+        return body.strip()
+    parser = Text()
+    parser.feed(body)
+    return parser.text()
+
+
+def fetch_browser(url: str, select: str | None) -> str:
+    """The page's text after its scripts ran (Lightpanda); with SELECT only that element's."""
+    cmd = ["lightpanda", "fetch", "--dump", "html", "--fail-on-http-error", "--wait-until", "networkidle",
+           "--wait-ms", "20000", "--terminate-ms", "60000", "--log-level", "error"]
+    if select:
+        cmd += ["--wait-selector", select, "--dump-selector", select]
+    r = subprocess.run(cmd + [url], capture_output=True, text=True, timeout=90,
+                       env={**os.environ, "LIGHTPANDA_DISABLE_TELEMETRY": "true"})
+    if r.returncode != 0:
+        why = "HTTP error" if r.returncode == 22 else (r.stderr.strip().splitlines() or ["failed"])[-1][:300]
+        raise RuntimeError(f"lightpanda: {why}" + (f" (selector {select!r})" if select else ""))
+    parser = Text()
+    parser.feed(r.stdout)
+    return parser.text()
+
+
+def normalise(text: str, watch: dict) -> str:
+    if watch.get("match"):
+        m = re.search(watch["match"], text, re.S)
+        if not m:
+            raise RuntimeError(f"match {watch['match']!r} not found in the page")
+        text = m.group(1) if m.groups() else m.group(0)
+    drop = [re.compile(p) for p in watch.get("ignore", [])]
+    lines = [line.strip() for line in text.split("\n")]
+    return "\n".join(line for line in lines if line and not any(p.search(line) for p in drop))
+
+
+# ---- state ------------------------------------------------------------------
+
+def load_watches() -> list[dict]:
+    if not CONF.exists():
+        return []
+    watches = tomllib.loads(CONF.read_text()).get("watch", [])
+    seen = set()
+    for w in watches:
+        if not NAME_RE.match(w.get("name", "")) or not w.get("url"):
+            raise SystemExit(f"webwatch: {CONF}: every [[watch]] needs a name (letters, digits, . _ -) and a url: {w}")
+        if w["name"] in seen:
+            raise SystemExit(f"webwatch: {CONF}: two watches named {w['name']!r}")
+        seen.add(w["name"])
+        parse_every(w.get("every"))
+    return watches
+
+
+def meta_path(name: str) -> Path:
+    return STATE / f"{name}.json"
+
+
+def load_meta(name: str) -> dict:
+    p = meta_path(name)
+    return json.loads(p.read_text()) if p.exists() else {}
+
+
+def save_meta(name: str, meta: dict) -> None:
+    meta_path(name).write_text(json.dumps(meta, indent=1))
+
+
+def log(line: str) -> None:
+    print(line)
+    with (STATE / "webwatch.log").open("a") as f:
+        f.write(f"{now().isoformat(timespec='seconds')} {line}\n")
+
+
+def notify(title: str, body: str, urgent: bool = False) -> None:
+    cmd = ["notify-send", "-a", "webwatch", "-u", "critical" if urgent else "normal", title, body[:400]]
+    subprocess.run(cmd, capture_output=True)
+
+
+# ---- commands ---------------------------------------------------------------
+
+def check(watch: dict) -> str:
+    """Check one watch. Returns baseline | same | changed | error."""
+    name, url = watch["name"], watch["url"]
+    meta = load_meta(name)
+    meta["url"] = url
+    try:
+        raw = fetch_browser(url, watch.get("select")) if watch.get("browser") or watch.get("select") else fetch_http(url)
+        text = normalise(raw, watch)
+        if not text:
+            raise RuntimeError("the page gave no text")
+    except (RuntimeError, OSError, urllib.error.URLError, subprocess.TimeoutExpired, ValueError) as e:
+        meta["fails"] = meta.get("fails", 0) + 1
+        meta["last_error"] = f"{type(e).__name__}: {e}"[:300]
+        meta["last_check"] = now().isoformat(timespec="seconds")
+        save_meta(name, meta)
+        log(f"{name} error ({meta['fails']}x): {meta['last_error']}")
+        if meta["fails"] == 3:
+            notify(f"{name}: can't be checked", f"{meta['last_error']}\n{url}", urgent=True)
+        return "error"
+
+    cur = STATE / f"{name}.txt"
+    prev = cur.read_text() if cur.exists() else None
+    stamp = now().isoformat(timespec="seconds")
+    meta.update(fails=0, last_error=None, last_check=stamp)
+    if prev is None:
+        status = "baseline"
+    elif prev == text:
+        status = "same"
+    else:
+        status = "changed"
+        diff = list(difflib.unified_diff(prev.split("\n"), text.split("\n"), "before", "after", lineterm="", n=1))
+        (STATE / f"{name}.diff").write_text(f"{name} changed at {stamp}\n{url}\n\n" + "\n".join(diff) + "\n")
+        meta["last_change"] = stamp
+        meta["changes"] = meta.get("changes", 0) + 1
+        changed = [line for line in diff[2:] if line[:1] in "+-" and line[:3] not in ("+++", "---")]
+        notify(f"{name} changed", "\n".join(changed[:4]) + f"\n{url}")
+    cur.write_text(text)
+    save_meta(name, meta)
+    log(f"{name} {status}" + (f" ({len(text)} chars)" if status == "baseline" else ""))
+    return status
+
+
+def cmd_run(a) -> int:
+    watches = load_watches()
+    if a.names:
+        missing = set(a.names) - {w["name"] for w in watches}
+        if missing:
+            raise SystemExit(f"webwatch: no watch named {', '.join(sorted(missing))} in {CONF}")
+        watches = [w for w in watches if w["name"] in a.names]
+    if not watches:
+        print(f"webwatch: nothing to watch; add one with `webwatch add NAME URL` ({CONF})")
+        return 0
+    STATE.mkdir(parents=True, exist_ok=True)
+    lock = (STATE / "lock").open("w")
+    try:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        print("webwatch: another run is in progress")
+        return 0
+    failed = False
+    for w in watches:
+        every = parse_every(w.get("every"))
+        last = load_meta(w["name"]).get("last_check")
+        if not a.names and every and last and now() - dt.datetime.fromisoformat(last) < every - dt.timedelta(minutes=2):
+            continue
+        failed |= check(w) == "error"
+    return 1 if failed else 0
+
+
+def cmd_list(a) -> int:
+    watches = load_watches()
+    if not watches:
+        print(f"no watches yet; add one with `webwatch add NAME URL` ({CONF})")
+        return 0
+    rows = []
+    for w in watches:
+        m = load_meta(w["name"])
+        state = f"error x{m['fails']}" if m.get("fails") else ("ok" if m.get("last_check") else "new")
+        rows.append((w["name"], w.get("every") or "30m", ago(m.get("last_check")), ago(m.get("last_change")),
+                     state + (" browser" if w.get("browser") else ""), w["url"]))
+    widths = [max(len(r[i]) for r in rows + [("name", "every", "checked", "changed", "state", "url")]) for i in range(5)]
+    print("  ".join(h.ljust(widths[i]) for i, h in enumerate(("name", "every", "checked", "changed", "state"))) + "  url")
+    for r in rows:
+        print("  ".join(r[i].ljust(widths[i]) for i in range(5)) + "  " + r[5])
+    return 0
+
+
+def cmd_diff(a) -> int:
+    p = STATE / f"{a.name}.diff"
+    if not p.exists():
+        print(f"{a.name}: no change seen yet")
+        return 0
+    print(p.read_text(), end="")
+    return 0
+
+
+def cmd_add(a) -> int:
+    if not NAME_RE.match(a.name):
+        raise SystemExit("webwatch: NAME must be letters, digits, . _ -")
+    if any(w["name"] == a.name for w in load_watches()):
+        raise SystemExit(f"webwatch: a watch named {a.name!r} exists already")
+    parse_every(a.every)
+    if a.match:
+        re.compile(a.match)
+    lines = ["", "[[watch]]", f"name = {json.dumps(a.name)}", f"url = {json.dumps(a.url)}"]
+    if a.every:
+        lines.append(f"every = {json.dumps(a.every)}")
+    if a.match:
+        lines.append(f"match = '{a.match}'" if "'" not in a.match else f"match = {json.dumps(a.match)}")
+    if a.browser or a.select:
+        lines.append("browser = true")
+    if a.select:
+        lines.append(f"select = {json.dumps(a.select)}")
+    CONF.parent.mkdir(parents=True, exist_ok=True)
+    if not CONF.exists():
+        CONF.write_text("# webwatch watch list: `webwatch --help` explains the keys.\n")
+    with CONF.open("a") as f:
+        f.write("\n".join(lines) + "\n")
+    print(f"added {a.name} to {CONF}; `webwatch run {a.name}` saves its baseline now")
+    return 0
+
+
+def cmd_rm(a) -> int:
+    text = CONF.read_text() if CONF.exists() else ""
+    # Split before each [[watch]]; drop the block whose name it is (comments above it go too).
+    blocks = re.split(r"(?m)^(?=\[\[watch\]\]\s*$)", text)
+    keep = [b for b in blocks if not (b.startswith("[[watch]]")
+                                      and tomllib.loads(b).get("watch", [{}])[0].get("name") == a.name)]
+    if len(keep) == len(blocks):
+        raise SystemExit(f"webwatch: no watch named {a.name!r} in {CONF}")
+    CONF.write_text("".join(keep).rstrip() + "\n")
+    for ext in ("txt", "json", "diff"):
+        (STATE / f"{a.name}.{ext}").unlink(missing_ok=True)
+    print(f"removed {a.name}")
+    return 0
+
+
+def main() -> int:
+    p = argparse.ArgumentParser(prog="webwatch", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    sub = p.add_subparsers(dest="cmd", required=True)
+    s = sub.add_parser("run", help="check the watches that are due")
+    s.add_argument("names", nargs="*", help="only these watches, due or not")
+    s.set_defaults(fn=cmd_run)
+    s = sub.add_parser("list", help="every watch and its state")
+    s.set_defaults(fn=cmd_list)
+    s = sub.add_parser("diff", help="the last change of a watch")
+    s.add_argument("name")
+    s.set_defaults(fn=cmd_diff)
+    s = sub.add_parser("add", help="add a watch to the list")
+    s.add_argument("name")
+    s.add_argument("url")
+    s.add_argument("--browser", action="store_true", help="render with Lightpanda (JS-heavy page)")
+    s.add_argument("--select", metavar="CSS", help="compare only this element's text (implies --browser)")
+    s.add_argument("--every", metavar="DUR", help="check interval, e.g. 6h (default: every run)")
+    s.add_argument("--match", metavar="RE", help="compare only this regex's first group")
+    s.set_defaults(fn=cmd_add)
+    s = sub.add_parser("rm", help="remove a watch")
+    s.add_argument("name")
+    s.set_defaults(fn=cmd_rm)
+    a = p.parse_args()
+    return a.fn(a)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

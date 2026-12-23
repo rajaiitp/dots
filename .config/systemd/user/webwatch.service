@@ -1,0 +1,10 @@
+[Unit]
+Description=webwatch: check watched web pages for changes
+After=graphical-session.target
+
+[Service]
+Type=oneshot
+# The user manager's PATH lacks ~/.local/bin, where webwatch and qbctl live.
+Environment=PATH=%h/.local/bin:/usr/local/bin:/usr/bin
+ExecStart=%h/.local/bin/webwatch run
+TimeoutStartSec=20min
