@@ -86,7 +86,8 @@ wallpaper_scheme = "m3-tonal-spot"
 [bar.default]
 # Power at the left end; date, Wi-Fi, volume, battery, CPU and RAM together in the centre.
 start = [ "session", "launcher", "wallpaper", "workspaces" ]
-center = [ "clock", "date-gap", "network", "volume", "battery", "cpu", "ram" ]
+center = [ "clock", "date-gap", "network", "item-gap", "volume", "item-gap", "battery",
+           "item-gap", "cpu", "item-gap", "ram" ]
 end = [ "media", "tray", "notifications", "clipboard", "bluetooth", "brightness", "control-center" ]
 margin_ends = 0
 radius = 0
@@ -99,18 +100,23 @@ radius_bottom_right = 0
 [widget.clock]
 format = "{:%a %d %b %H:%M}"
 
-# A gap between the date and the icons after it.
+# A gap between the date and the rest of the centre, and an even one between its items.
 [widget.date-gap]
 type = "spacer"
 length = 24
 
-# Quieter bar: icons only, labels show on hover (peek); media only while a player is open,
-# and its title only on hover. Battery keeps its percentage.
+[widget.item-gap]
+type = "spacer"
+length = 16
+
+# In the centre every icon has its value beside it: Wi-Fi name, volume, battery, CPU, RAM.
+# At the right end it's icons only, labels on hover (peek); media only while a player
+# is open, and its title only on hover.
 [widget.network]
-peek = true
+peek = false
 
 [widget.volume]
-peek = true
+peek = false
 
 [widget.brightness]
 peek = true
@@ -119,19 +125,16 @@ peek = true
 hide_when_no_media = true
 peek = true
 
-# CPU use and RAM used: icon and number, no gauge. A fixed minimum width keeps the
-# centre group from shifting as the numbers change.
+# CPU use and RAM used: icon and number, no gauge.
 [widget.cpu]
 type = "sysmon"
 stat = "cpu_usage"
 visualization = "none"
-label_min_width = 30
 
 [widget.ram]
 type = "sysmon"
 stat = "ram_used"
 visualization = "none"
-label_min_width = 56
 
 # CachyOS's wallpapers (cachyos-wallpapers); the theme takes its colours from the wallpaper.
 [wallpaper]
