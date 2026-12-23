@@ -171,6 +171,32 @@ What would change this recommendation: if herdr-core adds a typed message API to
 already has `hc put` for files and `hc events --doc` for documents), the mailbox should use
 that instead of our own files.
 
+## Built (23 Dec 2026)
+
+All three steps, after a Fable 5.1 review of the design (`/tmp/chief-mailbox-review.md` at the
+time; its changes are in). What differs from the recommendation above:
+
+- The Chief's inbox is the fixed `state/mailbox/chief/`, not its address, so a takeover strands
+  no mail and no announcement to workers is needed.
+- One file per message (`<ms>-<seq>-<from>.json`, written as `.tmp` in the same folder and
+  renamed) instead of an append-only log: no locks, and "read" is an explicit move to `read/`.
+  Polling every 3 s, no `fs.watch`.
+- The worker reads its mailbox path from the hc label `chief.mailbox=<dir>` that `worker_spawn`
+  sets; nothing in templates or environment. The worker extension (`extensions/fleet-worker/`)
+  acts only in an interactive pi carrying that label, so Raja's sessions and a worker's
+  subagents never do.
+- The sender is checked twice: the file name must end in the `from` address, and the address
+  must be a live fleet terminal. Typed `<hc from=…>` text claiming to be a mailbox worker is
+  dropped before the model sees it.
+- `assign` and `info` wait for the worker's current work (`followUp`); `answer` and `direction`
+  land before its next step (`steer`).
+- Typed delivery remains for workers started before this change and refuses any foreground
+  that is not an agent, in `worker_tell` and in the takeover announcement.
+
+Tested with a haiku Chief and worker in a throwaway project: both directions, a forged typed
+report (dropped unseen), a shell in the fleet (refused, nothing typed), and a Chief takeover.
+Live fleets keep their running workers; they switch to the mailbox as new workers are spawned.
+
 ## Sources
 
 Read 23 Dec 2026.
