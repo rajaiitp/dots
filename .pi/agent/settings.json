@@ -57,5 +57,9 @@
         "reserveTokens": 600000
       }
     }
-  }
+  },
+  "enabledModels": [
+    "anthropic/claude-opus-5-5",
+    "anthropic/claude-fable-5-1"
+  ]
 }
