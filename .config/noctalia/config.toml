@@ -109,11 +109,12 @@ length = 24
 type = "spacer"
 length = 16
 
-# In the centre every icon has its value beside it: Wi-Fi name, volume, battery, CPU, RAM.
-# At the right end it's icons only, labels on hover (peek); media only while a player
-# is open, and its title only on hover.
+# In the centre every icon has its value beside it: volume, battery, CPU, RAM. Wi-Fi is
+# icon only, its name hidden. At the right end it's icons only, labels on hover (peek);
+# media only while a player is open, and its title only on hover.
 [widget.network]
 peek = false
+show_label = false
 
 [widget.volume]
 peek = false
