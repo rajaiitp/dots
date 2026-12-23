@@ -84,9 +84,9 @@ wallpaper_scheme = "m3-tonal-spot"
 
 # Full-width bar with square corners (Noctalia's floats 100 px from each end, rounded).
 [bar.default]
-# Power at the left end; date, Wi-Fi, volume, battery, CPU and RAM together in the centre.
+# Power at the left end; date, weather, Wi-Fi, volume, battery, CPU and RAM together in the centre.
 start = [ "session", "launcher", "wallpaper", "workspaces" ]
-center = [ "clock", "date-gap", "network", "item-gap", "volume", "item-gap", "battery",
+center = [ "clock", "item-gap", "weather", "date-gap", "network", "item-gap", "volume", "item-gap", "battery",
            "item-gap", "cpu", "item-gap", "ram" ]
 end = [ "media", "tray", "notifications", "clipboard", "bluetooth", "brightness", "control-center" ]
 margin_ends = 0
@@ -112,6 +112,10 @@ length = 16
 # In the centre every icon has its value beside it: volume, battery, CPU, RAM. Wi-Fi is
 # icon only, its name hidden. At the right end it's icons only, labels on hover (peek);
 # media only while a player is open, and its title only on hover.
+# Weather beside the date: its icon and the temperature, no condition text ("Clear").
+[widget.weather]
+show_condition = false
+
 [widget.network]
 peek = false
 show_label = false
@@ -136,6 +140,15 @@ visualization = "none"
 type = "sysmon"
 stat = "ram_used"
 visualization = "none"
+
+# Weather for Bargur (Krishnagiri district), in Celsius (Noctalia ships weather off). Location
+# is a fixed address: auto-locate goes by IP, and the mobile network's IP places us in Chennai.
+[weather]
+enabled = true
+
+[location]
+auto_locate = false
+address = "Bargur, Tamil Nadu"
 
 # CachyOS's wallpapers (cachyos-wallpapers); the theme takes its colours from the wallpaper.
 [wallpaper]

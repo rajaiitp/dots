@@ -8,7 +8,6 @@ o.bind("SUPER + RETURN", "Ghostty", { launch = "ghostty" })
 o.bind("SUPER + D", "Apps menu", "omarchy-menu toggle apps")
 o.bind("SUPER + E", "File manager", { omarchy = "nautilus" })
 -- Super+B opens the default browser (Chrome) as a normal window, like Super+Shift+B.
--- It used to toggle the qutebrowser overlay (hypr/web.lua, now web.lua.bak.*).
 o.rebind("SUPER + B", "Browser", { omarchy = "browser" })
 
 hl.unbind("SUPER + P")
@@ -43,6 +42,10 @@ o.bind("SUPER + CTRL + T", "Theme menu", "omarchy-menu toggle theme")
 hl.unbind("SUPER + SHIFT + S")
 o.bind("SUPER + SHIFT + S", "Suspend", "systemctl suspend")
 o.bind("SUPER + SHIFT + R", "Reload Hyprland", "hyprctl reload")
+
+-- F10 (the ThinkPad's answer-call key) plays and pauses media. With Fn Lock on, the
+-- key sends plain F10 instead and apps keep it.
+o.bind("XF86PickupPhone", "Play/pause", o.noctalia .. "media toggle", { locked = true })
 
 -- Always target the laptop panel; minimum brightness powers it off.
 local laptop_brightness = os.getenv("HOME") .. "/.config/hypr/scripts/laptop-brightness"
