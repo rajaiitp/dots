@@ -69,6 +69,7 @@ export default function chief(pi: ExtensionAPI) {
 	let follower: HcEventFollower | undefined;
 	let sweepTimer: ReturnType<typeof setInterval> | undefined;
 	let inboxTimer: ReturnType<typeof setInterval> | undefined;
+	let watchTimer: ReturnType<typeof setInterval> | undefined;
 	let flushTimer: ReturnType<typeof setTimeout> | undefined;
 	let announceFrom: string | undefined; // the previous Chief's address, replaced in workers on the first snapshot
 	let capacityNoted = -1; // fleet size last reported as short of target
@@ -414,19 +415,27 @@ export default function chief(pi: ExtensionAPI) {
 
 	// ------------------------------------------------------------------ lifecycle
 
+	/** Take the fleet lock unless a live process holds it. The create is exclusive, so of two
+	 * sessions trying at the same moment only one wins. */
 	function acquireLock(root: string): boolean {
 		const lock = path.join(root, "state", "chief.lock");
 		try {
 			const held = JSON.parse(fs.readFileSync(lock, "utf8"));
-			if (held?.pid && held.pid !== process.pid) {
+			if (held?.pid === process.pid) return true;
+			if (held?.pid) {
 				try {
 					process.kill(held.pid, 0);
 					return false; // another live Chief
 				} catch {}
 			}
+			fs.unlinkSync(lock); // dead holder
 		} catch {}
-		fs.writeFileSync(lock, JSON.stringify({ pid: process.pid, address: me, since: new Date().toISOString() }));
-		return true;
+		try {
+			fs.writeFileSync(lock, JSON.stringify({ pid: process.pid, address: me, since: new Date().toISOString() }), { flag: "wx" });
+			return true;
+		} catch {
+			return false; // someone else created it first
+		}
 	}
 
 	function releaseLock() {
@@ -465,13 +474,42 @@ export default function chief(pi: ExtensionAPI) {
 		if (!me || !acquireLock(root)) {
 			hideTools(READ_TOOLS);
 			ctx.ui.notify(
-				me ? "Chief: another Chief is running this fleet, so this one only observes." : "Chief: not inside herdr-core (no HC_TERMINAL_ID), so this session only observes.",
+				me
+					? "Chief: another Chief is running this fleet, so this one only observes. If that Chief dies, this session takes over with autopilot off."
+					: "Chief: not inside herdr-core (no HC_TERMINAL_ID), so this session only observes.",
 				"warning",
 			);
 			renderWidget();
+			if (me) watchTimer = setInterval(() => void watchForDeadChief(root), 15_000);
 			return;
 		}
+		await activate(root);
+	});
 
+	/** An observer polls the lock; when its holder has died it becomes the Chief, but with
+	 * autopilot off, so it answers workers and takes reports yet spawns and wakes nothing
+	 * until Raja turns autopilot on. */
+	async function watchForDeadChief(root: string) {
+		if (active || !store || !acquireLock(root)) return;
+		if (watchTimer) clearInterval(watchTimer);
+		watchTimer = undefined;
+		const prev = store.runtime().chief;
+		const have = new Set(pi.getActiveTools());
+		pi.setActiveTools([...have, ...CHIEF_TOOLS.filter((n) => !have.has(n))]); // the acting tools again
+		await activate(root);
+		setAutopilot(false);
+		const e = store.addEscalation({
+			level: "fyi",
+			title: `Chief ${prev ?? "?"} died; ${me} took over with autopilot off`,
+			details: `The observer session in ${me} found the lock holder gone and became the acting Chief. It answers workers and takes reports; turn autopilot on (/autopilot on) when you want it to spawn and wake workers.`,
+		});
+		decision("takeover", `${e.id} ${me} replaced ${prev ?? "?"}; autopilot off`);
+		desktop("Chief takeover", `${me} replaced ${prev ?? "?"} (autopilot off)`);
+		ui?.notify(`Chief: the Chief in ${prev ?? "?"} died; this session is now the Chief, autopilot OFF.`, "warning");
+	}
+
+	async function activate(root: string) {
+		if (!store) return;
 		active = true;
 		const prev = store.runtime().chief;
 		if (prev && prev !== me) announceFrom = prev;
@@ -491,7 +529,7 @@ export default function chief(pi: ExtensionAPI) {
 		inboxTimer = setInterval(pollInbox, 3000);
 		pi.setSessionName?.("Chief");
 		renderWidget();
-	});
+	}
 
 	pi.on("session_shutdown", async () => {
 		active = false;
@@ -499,6 +537,7 @@ export default function chief(pi: ExtensionAPI) {
 		follower = undefined;
 		if (sweepTimer) clearInterval(sweepTimer);
 		if (inboxTimer) clearInterval(inboxTimer);
+		if (watchTimer) clearInterval(watchTimer);
 		if (flushTimer) clearTimeout(flushTimer);
 		for (const t of graceTimers.values()) clearTimeout(t);
 		graceTimers.clear();
