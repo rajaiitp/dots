@@ -69,7 +69,8 @@ export default function chief(pi: ExtensionAPI) {
 	let follower: HcEventFollower | undefined;
 	let sweepTimer: ReturnType<typeof setInterval> | undefined;
 	let inboxTimer: ReturnType<typeof setInterval> | undefined;
-	let watchTimer: ReturnType<typeof setInterval> | undefined;
+	/** An interactive Herdr session in the project that found another Chief holding the lock. */
+	let observer = false;
 	let flushTimer: ReturnType<typeof setTimeout> | undefined;
 	let announceFrom: string | undefined; // the previous Chief's address, replaced in workers on the first snapshot
 	let capacityNoted = -1; // fleet size last reported as short of target
@@ -93,9 +94,11 @@ export default function chief(pi: ExtensionAPI) {
 		if (!store) throw new Error("Chief state not initialised: run pi inside a Chief project (a folder with chief.config.json; /chief-init creates one).");
 		return store;
 	};
-	/** For tools that change the fleet: only the acting Chief may use them. */
+	/** For tools that change the fleet: only the acting Chief may use them. An observer that
+	 * tries becomes the Chief right then if the lock holder has died (autopilot off). */
 	const act = () => {
-		if (!active) throw new Error("This session is not the acting Chief (a worker, or an observer while another Chief runs this fleet), so it can't act on the fleet.");
+		if (!active && observer && store && acquireLock(store.root)) takeOver();
+		if (!active) throw new Error("This session is not the acting Chief (a worker, or an observer while another Chief is alive and runs this fleet), so it can't act on the fleet.");
 		return need();
 	};
 	const hideTools = (keep: string[] = []) => pi.setActiveTools(pi.getActiveTools().filter((n) => keep.includes(n) || !CHIEF_TOOLS.includes(n)));
@@ -472,31 +475,28 @@ export default function chief(pi: ExtensionAPI) {
 		ui = ctx.hasUI ? ctx.ui : undefined;
 		autopilot = store.runtime().autopilot ?? cfg().autopilot;
 		if (!me || !acquireLock(root)) {
-			hideTools(READ_TOOLS);
+			observer = Boolean(me); // keeps every tool: act() decides when one is used
+			if (!me) hideTools(READ_TOOLS);
 			ctx.ui.notify(
 				me
-					? "Chief: another Chief is running this fleet, so this one only observes. If that Chief dies, this session takes over with autopilot off."
+					? "Chief: another Chief is running this fleet, so this one only observes. If that Chief has died when this session needs to act, it takes over with autopilot off."
 					: "Chief: not inside herdr-core (no HC_TERMINAL_ID), so this session only observes.",
 				"warning",
 			);
 			renderWidget();
-			if (me) watchTimer = setInterval(() => void watchForDeadChief(root), 15_000);
 			return;
 		}
-		await activate(root);
+		activate(root);
 	});
 
-	/** An observer polls the lock; when its holder has died it becomes the Chief, but with
-	 * autopilot off, so it answers workers and takes reports yet spawns and wakes nothing
-	 * until Raja turns autopilot on. */
-	async function watchForDeadChief(root: string) {
-		if (active || !store || !acquireLock(root)) return;
-		if (watchTimer) clearInterval(watchTimer);
-		watchTimer = undefined;
+	/** Called from act() once the lock is ours: the observer becomes the Chief, with autopilot
+	 * off, so it answers workers and takes reports yet spawns and wakes nothing on its own until
+	 * Raja turns autopilot on. */
+	function takeOver() {
+		if (!store) return;
+		observer = false;
 		const prev = store.runtime().chief;
-		const have = new Set(pi.getActiveTools());
-		pi.setActiveTools([...have, ...CHIEF_TOOLS.filter((n) => !have.has(n))]); // the acting tools again
-		await activate(root);
+		activate(store.root);
 		setAutopilot(false);
 		const e = store.addEscalation({
 			level: "fyi",
@@ -505,16 +505,16 @@ export default function chief(pi: ExtensionAPI) {
 		});
 		decision("takeover", `${e.id} ${me} replaced ${prev ?? "?"}; autopilot off`);
 		desktop("Chief takeover", `${me} replaced ${prev ?? "?"} (autopilot off)`);
-		ui?.notify(`Chief: the Chief in ${prev ?? "?"} died; this session is now the Chief, autopilot OFF.`, "warning");
+		ui?.notify(`Chief: the Chief in ${prev ?? "?"} had died; this session is now the Chief, autopilot OFF.`, "warning");
 	}
 
-	async function activate(root: string) {
+	function activate(root: string) {
 		if (!store) return;
 		active = true;
 		const prev = store.runtime().chief;
 		if (prev && prev !== me) announceFrom = prev;
 		store.setRuntime({ chief: me });
-		await installPushGuard(root);
+		void installPushGuard(root);
 		// Tests can inject a fake follower; production always uses hc events.
 		const makeFollower: (args: string[], h: ConstructorParameters<typeof HcEventFollower>[1]) => HcEventFollower =
 			(globalThis as any).__chiefFollowerFactory ?? ((args, h) => new HcEventFollower(args, h));
@@ -537,7 +537,6 @@ export default function chief(pi: ExtensionAPI) {
 		follower = undefined;
 		if (sweepTimer) clearInterval(sweepTimer);
 		if (inboxTimer) clearInterval(inboxTimer);
-		if (watchTimer) clearInterval(watchTimer);
 		if (flushTimer) clearTimeout(flushTimer);
 		for (const t of graceTimers.values()) clearTimeout(t);
 		graceTimers.clear();
@@ -622,7 +621,9 @@ export default function chief(pi: ExtensionAPI) {
 		opts.sections.chief_runtime = [
 			active
 				? `Chief address: ${me}. Fleet label: ${c.fleetLabel}.`
-				: "OBSERVER: this session is not the acting Chief (see state/chief.lock). Read and report only; the fleet tools that act are off.",
+				: observer
+					? "OBSERVER: another Chief holds this fleet (see state/chief.lock). Read and report; act on the fleet only when Raja asks or a worker needs an answer. An acting tool then checks the lock: if that Chief has died, this session becomes the Chief (autopilot off) and the call goes through; if it is alive, the tool refuses and the other Chief handles it."
+					: "OBSERVER: this session is not the acting Chief (see state/chief.lock). Read and report only; the fleet tools that act are off.",
 			`Fleet limits: max ${c.maxWorkers} workers, target ${c.targetWorkers}. Worker template: ${c.workerTemplate}.`,
 			`State folder: ${store.stateDir} (inbox.md, opportunities.md, decisions.jsonl, reports/).`,
 			"Merge a finished branch with `chief-merge <branch>` (bash): it checks the branch, merges it, checks main (undoing a merge that fails) and tells workers whose files overlap.",
