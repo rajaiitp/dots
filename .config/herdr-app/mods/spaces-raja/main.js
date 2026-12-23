@@ -701,7 +701,8 @@ export default class Spaces extends View {
       const sp = spaceOf.get(p);
       if (sp) (this.subsBy[sp] ??= []).push(k);
     }
-    // Alt+Up / Alt+Down walk the agents in this order (the Agents list used to set it).
+    // agent.next / agent.prev walk the agents in this order (the Agents list used to set it).
+    // Unbound from Alt+Up/Down, which pi uses to reorder its model cycle.
     setAgentOrder(all.map((a) => a.address));
     const list = this.grouped(t, collapsed);
     const recent = collapsed ? null : this.recentSection(t, sp, panes());
