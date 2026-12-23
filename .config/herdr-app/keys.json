@@ -43,7 +43,6 @@
     "ctrl-?": "app.help",
     "ctrl-shift-/": "app.help",
     "ctrl-shift-?": "app.help",
-    "ctrl-shift-b": "tabs-raja.browser",
     "ctrl-shift-n": "mod.open:project-picker",
     "ctrl-shift-t": "tab.new",
     "ctrl-shift-k": "mod.open:picker",

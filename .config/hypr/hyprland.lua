@@ -6,7 +6,7 @@
 --   cachyos/*        CachyOS's colours, borders, general settings, window rules (unchanged)
 --   omarchy-compat   stand-in for Omarchy's `o` helper, used by the personal files
 --   base, keys       environment, autostart, Omarchy's key layout on Noctalia
---   the rest         Raja's own: monitors, input, bindings, look, workspaces, browsers
+--   the rest         Raja's own: monitors, input, bindings, look, workspaces
 
 local home = os.getenv("HOME")
 
@@ -33,5 +33,3 @@ require("hypr.bindings")
 require("hypr.looknfeel")
 require("hypr.autostart")
 require("hypr.workspaces")
-require("hypr.herdr-browser")
-require("hypr.qbctl")

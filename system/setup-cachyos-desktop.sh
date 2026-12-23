@@ -25,7 +25,8 @@ PKGS=(
   cachyos-wallpapers
   # Tools the keys and personal files call
   hyprsunset wl-clipboard grim slurp brightnessctl playerctl hyprpicker libnotify jq socat
-  otf-font-awesome nautilus qutebrowser imv mpv btop neovim pavucontrol wiremix
+  otf-font-awesome nautilus imv mpv btop neovim pavucontrol wiremix
+  # (AUR, by hand: lightpanda-bin, the agents' headless browser for lightpanda-mcp and webwatch)
   # AMD Vulkan driver, named so pacman doesn't pick mesa-git for herdr-app
   vulkan-radeon
   # Login screen and CachyOS's theme for it

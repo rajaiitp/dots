@@ -1,0 +1,1290 @@
+#!/usr/bin/env python3
+"""lightpanda-mcp: Lightpanda's own MCP server, plus a submit guard and a few extra tools.
+
+A stdio MCP server for pi (~/.pi/agent/mcp.json). It runs `lightpanda mcp` (the headless
+browser, telemetry off) as a child and passes its tools through, with these changes:
+
+- Submit guard. click, press and selectOption first check what they would do (the rules qbctl
+  used: submit, apply, send, pay, buy, order, confirm, delete, sign up, book, publish, post...,
+  any submit button of a form other than a search or filter form, Enter in such a form). If it
+  looks like one, Raja gets a desktop prompt, like a graphical sudo prompt: Allow, Deny, or Show
+  (a preview of the page with the element outlined). The call waits for his answer; no answer
+  within LPMCP_APPROVAL_S seconds (default 120) counts as Deny. evaluate and waitForScript may not
+  click, submit or fire events. LPMCP_ALLOW_SUBMIT=URL-PREFIX lifts the guard under that prefix
+  (for a run Raja approved, e.g. many report exports).
+- Extra tools: upload (attach local files to a file field), preview (the page drawn by headless
+  Chrome, with real fonts, colours and images), handoff (open the page, logged in, in the agents'
+  Chrome profile, for Raja), handback (bring that Chrome tab's login back into Lightpanda).
+- download and screenshot take absolute (or ~/) paths, make folders, and never overwrite a file;
+  relative paths go under ~/Downloads.
+- Hidden: tools that need API keys (search, login, acceptCookies, classify), agent scripts
+  (run, save: they would skip the guard), WebMCP page tools and HTTP-only session tools.
+
+Cookies persist per profile (LPMCP_PROFILE, default "agent") in
+~/.local/share/lightpanda-mcp/PROFILE/cookies.json, saved when the browser exits. The agents'
+Chrome profile is ~/.local/share/agent-chrome (DevTools port on 127.0.0.1 while handoff runs it).
+
+From a shell:
+  lightpanda-mcp view [--text] URL
+                             open URL in Lightpanda and show the whole page in the "Lightpanda" tab of
+                             this Herdr space: as a scrollable picture, or with --text as Lightpanda's
+                             Markdown of it (searchable, with links). preview's `show` does the same
+                             for an agent's page.
+  lightpanda-mcp --selftest  check the tools and the guard on a practice form
+"""
+
+from __future__ import annotations
+
+import base64
+import fcntl
+import hashlib
+import json
+import mimetypes
+import os
+import re
+import shutil
+import socket
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import urllib.parse
+import urllib.request
+from pathlib import Path
+
+HOME = Path.home()
+PROFILE = os.environ.get("LPMCP_PROFILE", "agent")
+DATA = Path(os.environ.get("XDG_DATA_HOME", HOME / ".local/share")) / "lightpanda-mcp" / PROFILE
+CACHE = Path(os.environ.get("XDG_CACHE_HOME", HOME / ".cache")) / "lightpanda-mcp" / str(os.getpid())
+CHROME_PROFILE = Path(os.environ.get("XDG_DATA_HOME", HOME / ".local/share")) / "agent-chrome"
+DOWNLOADS = HOME / "Downloads"
+APPROVAL_S = float(os.environ.get("LPMCP_APPROVAL_S", "120"))
+UPLOAD_MAX = 10 * 1024 * 1024
+
+HIDDEN = {"search", "login", "acceptCookies", "classify", "run", "save", "pageTools", "callPageTool",
+          "session_new", "session_list", "session_close", "getEnv"}
+LP_ARGS = ["--load-resources", "stylesheet", "--load-resources", "iframe", "--http-timeout", "60000"]
+
+
+def prefix(p: str | None) -> str | None:
+    """https://host means https://host/ (not https://host.evil.example)."""
+    if p:
+        u = urllib.parse.urlsplit(p)
+        if u.scheme and u.netloc and not u.path:
+            p += "/"
+    return p or None
+
+
+ALLOW_SUBMIT = prefix(os.environ.get("LPMCP_ALLOW_SUBMIT"))
+
+
+def log(msg: str) -> None:
+    print(f"lightpanda-mcp: {msg}", file=sys.stderr, flush=True)
+
+
+# ---------- page scripts (from qbctl): finding elements and the submit guard ----------
+
+# Every script searches the document and the open shadow roots inside it (web components).
+DEEP_JS = r"""
+const roots = (() => {
+  const out = [document];
+  const walk = (root) => { for (const e of root.querySelectorAll('*')) if (e.shadowRoot) { out.push(e.shadowRoot); walk(e.shadowRoot); } };
+  walk(document);
+  return out;
+})();
+const deepAll = (sel) => roots.flatMap((r) => [...r.querySelectorAll(sel)]);
+// CSS parts outside brackets, parentheses and quotes, split at spaces (combinators stay with a part).
+const cssParts = (sel) => {
+  const out = []; let cur = '', depth = 0, q = '';
+  for (const ch of sel.trim()) {
+    if (q) { cur += ch; if (ch === q) q = ''; continue; }
+    if (ch === '"' || ch === "'") { q = ch; cur += ch; continue; }
+    if ('[('.includes(ch)) depth++;
+    if ('])'.includes(ch)) depth--;
+    if (/\s/.test(ch) && !depth) { if (cur) out.push(cur); cur = ''; continue; }
+    cur += ch;
+  }
+  if (cur) out.push(cur);
+  return out;
+};
+// A selector may cross into web components at a space, as in 'x-field input' (shadow piercing).
+const deepQuery = (sel) => {
+  for (const r of roots) { const e = r.querySelector(sel); if (e) return e; }
+  const parts = cssParts(sel);
+  for (let k = 1; k < parts.length; k++) {
+    if (/^[>+~]$/.test(parts[k - 1]) || /^[>+~]$/.test(parts[k])) continue;
+    const head = parts.slice(0, k).join(' '), rest = parts.slice(k).join(' ');
+    let hosts;
+    try { hosts = deepAll(head).filter((h) => h.shadowRoot); } catch (_) { return null; }
+    for (const h of hosts) {
+      const e = h.shadowRoot.querySelector(rest);
+      if (e) return e;
+    }
+  }
+  return null;
+};
+"""
+
+# Shared by click --text, select and download: what is visible, its label, text search.
+FINDER = DEEP_JS + r"""
+const norm = (s) => (s || '').replace(/\s+/g, ' ').trim();
+const shown = (el) => el.getClientRects().length > 0 && getComputedStyle(el).visibility !== 'hidden';
+const label = (el) => norm(el.innerText || el.value || el.getAttribute('aria-label') || el.title || '');
+const CLICKABLE = 'a,button,input[type=submit],input[type=button],input[type=reset],summary,label,option,'
+  + '[role=button],[role=link],[role=menuitem],[role=menuitemradio],[role=menuitemcheckbox],[role=option],'
+  + '[role=tab],[role=checkbox],[role=radio],[role=switch],[role=treeitem],[role=combobox],[onclick],[tabindex]';
+const IMPLICIT = { button: 'button,input[type=submit],input[type=button],input[type=reset]', link: 'a[href]',
+  option: 'option', checkbox: 'input[type=checkbox]', radio: 'input[type=radio]', combobox: 'select' };
+const innermost = (els) => els.filter((el) => !els.some((o) => o !== el && el.contains(o)));
+// The submit guard: actions that send, pay, commit or destroy something need Raja's OK
+// (--confirm, or QBCTL_ALLOW_SUBMIT=PREFIX for a run on a site he agreed to).
+const RISKY = /\b(submit|apply|send|pay|payment|purchase|buy|order|checkout|check out|confirm|delete|remove|destroy|sign ?up|register|create account|subscribe|book|transfer|donate|publish|post|finish)\b/i;
+// Harmless phrases that contain those words.
+const SAFE = /\b(apply|remove|clear|reset|delete)\s+(all\s+)?(filters?|sort(ing)?|selection)\b|\bpost\s*code\b|\b(order|payment|booking)s?\s+(history|status|details|summary|book)\b|\border\s+by\b|\bcheck\s+out\s+(our|the|this|more)\b|\bsearch\b|\bconfirm\s+(e-?mail|password|address)\b/i;
+const PROGRESS = /^(continue|proceed|next|finish|done|save)\b/i;
+const CLICKY = 'button, a, input[type=submit], input[type=button], input[type=image], input[type=reset], summary, '
+  + '[role=button], [role=link], [role=menuitem], [role=menuitemradio], [role=menuitemcheckbox], [role=option], [role=tab]';
+const words = (x) => [label(x), x.value || '', x.getAttribute('aria-label') || '', x.title || ''].join(' ');
+const wordRisky = (...els) => els.some((x) => RISKY.test(words(x)) && !SAFE.test(words(x)));
+const submits = (b) => !!b.form && (b.matches('input[type=submit], input[type=image]')
+  || (b.tagName === 'BUTTON' && (b.getAttribute('type') || 'submit').toLowerCase() === 'submit'));
+const fieldCount = (f) => [...f.querySelectorAll('input:not([type=hidden]):not([type=submit]):not([type=button]):not([type=image]):not([type=reset]), select, textarea')].filter(shown).length;
+// Forms whose submit only searches or filters: a search box, or a GET form with an action and no
+// text area, file or password. Every other form's submit sends data somewhere.
+const quietForm = (f) => f.matches('[role=search]') || !!f.querySelector('input[type=search], [role=searchbox]')
+  || /search/i.test([f.getAttribute('action'), f.id, f.className, f.getAttribute('aria-label')].join(' ')) || fieldCount(f) <= 1
+  || ((f.getAttribute('method') || 'get').toLowerCase() === 'get' && f.hasAttribute('action')
+      && !f.querySelector('textarea, input[type=file], input[type=password]'));
+const risky = (el) => {
+  const b = el.closest(CLICKY) || el;
+  // Fields and labels never send anything by being clicked.
+  if (b.matches('label, select, textarea, option, input:not([type=submit]):not([type=image]):not([type=button]):not([type=reset])')) return false;
+  if (wordRisky(el, b)) return true;
+  if (b.matches('[aria-pressed], [role=radio], [role=checkbox], [role=switch], [role=option], [role=tab]')) return false;
+  const f = b.form || b.closest('form');
+  if (!f || quietForm(f)) return false;
+  if (submits(b)) return true;
+  // A link with no address, or a div acting as a button, inside a form: it may call form.submit().
+  const href = b.getAttribute('href');
+  const scripted = (b.tagName === 'A' && (!href || /^\s*(#|javascript:)/i.test(href)))
+    || (!['A', 'BUTTON', 'INPUT'].includes(b.tagName) && b.matches('[role=button]'));
+  return scripted && (!label(b) || PROGRESS.test(label(b)));
+};
+const ALLOW = __ALLOW__;  // QBCTL_ALLOW_SUBMIT
+const allowed = (confirm) => !!confirm || (ALLOW !== null && location.href.startsWith(ALLOW));
+const refuse = (el, why) => ({ ok: false, submit_guard: true, text: label(el).slice(0, 80),
+  error: 'refused by the submit guard: ' + (label(el) ? '"' + label(el).slice(0, 60) + '"' : 'this icon button (no text)') + ' '
+    + (why || 'looks like a submit, pay, send or delete action (or submits a form)')
+    + '. Ask Raja; rerun with --confirm once he agrees.' });
+function byText(text, within, role, exact) {
+  const want = norm(text).toLowerCase();
+  const sel = within || (role ? '[role="' + role + '"]' + (IMPLICIT[role] ? ',' + IMPLICIT[role] : '') : CLICKABLE);
+  // Its text, or its aria-label (an icon button: ">" with aria-label "Next month").
+  const pool = deepAll(sel).filter(shown)
+    .map((el) => [el, label(el).toLowerCase(), norm(el.getAttribute('aria-label') || el.title || '').toLowerCase()]);
+  let hits = pool.filter(([, t, a]) => t === want || a === want).map(([el]) => el);
+  if (!hits.length && !exact) hits = pool.filter(([, t, a]) => t.includes(want) || (a && a.includes(want))).map(([el]) => el);
+  if (!hits.length && !within && !role) {
+    // Not a usual clickable (say a div with a click handler): the element holding the text.
+    const found = [];
+    for (const root of roots) {
+      const walk = document.createTreeWalker(root === document ? document.body : root, NodeFilter.SHOW_TEXT);
+      for (let n = walk.nextNode(); n; n = walk.nextNode())
+        if (n.parentElement && norm(n.nodeValue).toLowerCase().includes(want) && shown(n.parentElement)) found.push(n.parentElement);
+    }
+    const whole = found.filter((el) => label(el).toLowerCase() === want);
+    hits = whole.length ? whole : (exact ? [] : found);
+  }
+  return innermost(hits);
+}
+function target(css, text, role, exact, nth) {
+  const hits = text !== null ? byText(text, css, role, exact) : deepAll(css);
+  if (!hits.length) throw new Error(text !== null ? 'nothing visible shows the text ' + JSON.stringify(text) : 'no element matches ' + css);
+  if (nth > hits.length) throw new Error('only ' + hits.length + ' element(s) match, not ' + nth);
+  return [hits[nth - 1], hits.length];
+}
+"""
+
+
+GUARD_CLICK_JS = FINDER + r"""
+const el = deepQuery(__CSS__);
+if (!el) return { found: false };
+return { found: true, risky: !allowed(false) && risky(el), text: label(el).slice(0, 80), url: location.href };
+"""
+
+GUARD_SELECT_JS = FINDER + r"""
+const el = deepQuery(__CSS__);
+if (!el) return { found: false };
+const o = el instanceof HTMLSelectElement ? [...el.options].find((o) => o.value === __VALUE__) : null;
+const onchange = (el.getAttribute('onchange') || '') + (el.form?.getAttribute('onchange') || '');
+return { found: true, risky: !allowed(false) && ((o && wordRisky(o)) || /submit/i.test(onchange)),
+         text: o ? norm(o.text).slice(0, 80) : '', url: location.href };
+"""
+
+# What Enter or Space would do (the element given, else the focused one): a reason to refuse, or null.
+GUARD_KEY_JS = FINDER + r"""
+const ENTER = __ENTER__, SPACE = __SPACE__, MOD = __MOD__;
+let e = (__CSS__ !== null && deepQuery(__CSS__)) || document.activeElement;
+while (e && e.shadowRoot && e.shadowRoot.activeElement) e = e.shadowRoot.activeElement;
+const out = (why, el) => ({ found: true, risky: !!why && !allowed(false), why, text: el ? label(el).slice(0, 80) : '', url: location.href });
+if (!e || e === document.body || e === document.documentElement) return out(null);
+const btn = e.closest(CLICKY);
+if (btn && !e.matches('input:not([type=submit]):not([type=button]):not([type=image]), textarea') && risky(btn))
+  return out('it would press "' + label(btn).slice(0, 40) + '"', btn);
+if (!ENTER) return out(null);
+if (e.getAttribute('aria-expanded') === 'true') return out(null);
+if (e.isContentEditable) return out('Enter in a rich-text box often sends it (chat, comments)', e);
+if (e.tagName === 'TEXTAREA') return out(MOD ? 'Ctrl/Alt+Enter in a text area often sends it' : null, e);
+if (!e.matches('input, select')) return out(null);
+const f = e.form || e.closest('form');
+if (f) return out(quietForm(f) ? null : 'Enter in this form can submit it', e);
+const searchy = e.type === 'search' || e.matches('[role=searchbox], [role=combobox]')
+  || /search|query|\bq\b/i.test([e.name, e.id, e.placeholder, e.getAttribute('aria-label')].join(' '));
+return out(searchy ? null : 'Enter in a field outside any form can submit it (a single-page app)', e);
+"""
+
+# Scripts may read and fill, not press: clicks and submits go through the guarded tools.
+SCRIPT_ACTS = re.compile(r"\.\s*(click|submit|requestSubmit)\s*\(|dispatchEvent\s*\(|new\s+(Mouse|Pointer|Keyboard|Submit|Input)Event\b"
+                         r"|\.\s*(href|action)\s*=[^=]|location\s*\.\s*(assign|replace)\s*\(|\bfetch\s*\(|XMLHttpRequest|sendBeacon")
+
+# Upload, part 1: the file field for the element CSS names (or none: a drop zone).
+FILE_FIELD_JS = DEEP_JS + r"""
+const norm = (s) => (s || '').replace(/\s+/g, ' ').trim();
+const el = deepQuery(__CSS__);
+if (!el) throw new Error('no element matches ' + __CSS__);
+// The file field itself, the one inside the element, or the one beside it (an "Upload" button's):
+// never further up than the rest of the form (any other field ends the search).
+const OTHER = 'input:not([type=hidden]):not([type=file]), textarea, select, [role=combobox]';
+const inside = el.matches('input[type=file]') ? [el] : [...el.querySelectorAll('input[type=file]')];
+if (inside.length > 1) throw new Error(inside.length + ' file fields inside ' + __CSS__ + '; point at one');
+let inp = inside[0] || null;
+for (let p = el.parentElement, i = 0; !inp && p && p !== document.body && i < 4; p = p.parentElement, i++) {
+  if (p.querySelector(OTHER)) break;
+  const near = p.querySelectorAll('input[type=file]');
+  if (near.length > 1) break;
+  inp = near[0] || null;
+}
+"""
+
+# Upload, part 3: what the page shows now, and whether the files fit the field's accept list.
+FILE_REPORT_JS = r"""
+let box = inp || el;  // what the page now shows around the field
+for (let i = 0; i < 4 && box.parentElement && box.parentElement !== document.body && !box.parentElement.querySelector(OTHER); i++)
+  box = box.parentElement;
+// Browsers don't enforce a field's accept list on attached files; the site may reject them later.
+const accept = inp && inp.accept ? inp.accept.split(',').map((s) => s.trim().toLowerCase()).filter(Boolean) : [];
+const fits = (f) => !accept.length || accept.some((a) => a.startsWith('.') ? f.name.toLowerCase().endsWith(a)
+  : a.endsWith('/*') ? f.type.startsWith(a.slice(0, -1)) : f.type === a);
+const wrong = files.filter((f) => !fits(f)).map((f) => f.name);
+return { ok: true, via: inp ? 'file field' : 'drop', files: inp ? [...inp.files].map((f) => f.name + ' (' + f.size + ' B)')
+         : files.map((f) => f.name), shows: norm(box.innerText).slice(0, 160),
+         ...(wrong.length ? { warning: 'not of the types this field accepts (' + inp.accept + '): ' + wrong.join(', ') } : {}) };
+"""
+
+
+# Without CDP: the files travel into the page as base64 and are set (or dropped) by script.
+UPLOAD_JS = FILE_FIELD_JS + r"""
+const files = __FILES__.map((f) => new File([Uint8Array.from(atob(f.b64), (c) => c.charCodeAt(0))], f.name,
+                                             { type: f.type, lastModified: Date.now() }));
+const dt = new DataTransfer();
+files.forEach((f) => dt.items.add(f));
+if (inp) {
+  if (files.length > 1 && !inp.multiple) throw new Error('this file field takes one file');
+  inp.files = dt.files;
+  inp.dispatchEvent(new Event('input', { bubbles: true }));
+  inp.dispatchEvent(new Event('change', { bubbles: true }));
+} else {  // no file field: drop the files on the element (a drop zone)
+  for (const type of ['dragenter', 'dragover', 'drop'])
+    el.dispatchEvent(new DragEvent(type, { bubbles: true, cancelable: true, dataTransfer: dt }));
+}
+await new Promise((r) => setTimeout(r, 1500));
+""" + FILE_REPORT_JS
+
+# The page as static HTML with what was typed into it: for headless Chrome to draw.
+MIRROR_JS = r"""
+const mark = __CSS__ !== null ? document.querySelector(__CSS__) : null;
+const src = document.documentElement, clone = src.cloneNode(true);
+const a = src.getElementsByTagName('*'), b = clone.getElementsByTagName('*'), drop = [];
+for (let i = 0; i < a.length && i < b.length; i++) {
+  const e = a[i], d = b[i];
+  for (const at of [...d.attributes]) if (/^on/i.test(at.name)) d.removeAttribute(at.name);
+  if (/^(SCRIPT|NOSCRIPT)$/.test(e.tagName) || (e.tagName === 'META' && /refresh/i.test(e.httpEquiv))) drop.push(d);
+  else if (e.tagName === 'INPUT') {
+    if (e.type === 'checkbox' || e.type === 'radio') e.checked ? d.setAttribute('checked', '') : d.removeAttribute('checked');
+    else if (e.type !== 'password' && e.type !== 'file') d.setAttribute('value', e.value);
+  } else if (e.tagName === 'TEXTAREA') d.textContent = e.value;
+  else if (e.tagName === 'OPTION') e.selected ? d.setAttribute('selected', '') : d.removeAttribute('selected');
+  if (e === mark) { d.setAttribute('data-lpmcp-mark', ''); d.style.setProperty('outline', '4px solid #e00', 'important');
+                    d.style.setProperty('outline-offset', '3px', 'important'); }
+}
+drop.forEach((d) => d.remove());
+let head = clone.querySelector('head');
+if (!head) { head = document.createElement('head'); clone.prepend(head); }
+const base = document.createElement('base');
+base.href = location.href;
+head.prepend(base);
+return '<!DOCTYPE html>\n' + clone.outerHTML;
+"""
+
+STORAGE_JS = r"""
+const dump = (s) => { const o = {}; for (let i = 0; i < s.length; i++) o[s.key(i)] = s.getItem(s.key(i)); return o; };
+const fields = [];
+for (const e of document.querySelectorAll('input, textarea, select')) {
+  if (['password', 'file', 'hidden', 'submit', 'button', 'image', 'reset'].includes(e.type)) continue;
+  const sel = e.id ? '#' + CSS.escape(e.id) : e.name ? e.tagName.toLowerCase() + '[name="' + e.name.replace(/"/g, '\\"') + '"]' : null;
+  if (!sel || document.querySelectorAll(sel).length !== 1 && !(e.type === 'radio' || e.type === 'checkbox')) continue;
+  if (e.type === 'radio' || e.type === 'checkbox') { if (e.checked) fields.push({ sel: sel + (e.id ? '' : '[value="' + e.value.replace(/"/g, '\\"') + '"]'), checked: true }); }
+  else if (e.value) fields.push({ sel, value: e.value });
+}
+return { url: location.href, origin: location.origin, local: dump(localStorage), session: dump(sessionStorage), fields };
+"""
+
+RESTORE_FIELDS_JS = r"""
+let n = 0;
+for (const f of __FIELDS__) {
+  const e = document.querySelector(f.sel);
+  if (!e) continue;
+  if (f.checked) { if (!e.checked) e.click(); n++; continue; }
+  const proto = e instanceof HTMLTextAreaElement ? HTMLTextAreaElement.prototype
+              : e instanceof HTMLSelectElement ? HTMLSelectElement.prototype : HTMLInputElement.prototype;
+  Object.getOwnPropertyDescriptor(proto, 'value').set.call(e, f.value);
+  e.dispatchEvent(new Event('input', { bubbles: true }));
+  e.dispatchEvent(new Event('change', { bubbles: true }));
+  n++;
+}
+return n;
+"""
+
+
+def storage_restore_js(origin: str, local: dict, session: dict) -> str:
+    return (f"if (location.origin === {json.dumps(origin)}) {{"
+            f" for (const [k, v] of Object.entries({json.dumps(local)})) localStorage.setItem(k, v);"
+            f" for (const [k, v] of Object.entries({json.dumps(session)})) sessionStorage.setItem(k, v); }}")
+
+
+def fill_in(template: str, **values) -> str:
+    """Put VALUES (as JSON) in for __KEY__ placeholders, in one pass."""
+    values.setdefault("allow", ALLOW_SUBMIT)
+    return re.sub(r"__([A-Z]+)__", lambda m: json.dumps(values[m.group(1).lower()])
+                  if m.group(1).lower() in values else m.group(0), template)
+
+
+# ---------- the Lightpanda child ----------
+
+class Child:
+    """`lightpanda mcp` over stdio. Our own calls use string ids; replies to the client's
+    requests (numeric or other ids) go straight back to the client."""
+
+    def __init__(self, out_lock: threading.Lock):
+        self.out_lock = out_lock
+        self.waiting: dict[str, list] = {}
+        self.n = 0
+        self.init_params: dict | None = None
+        self.proc: subprocess.Popen | None = None
+        self.files = CACHE / "files"
+
+    def start(self, cookies: Path | None = None) -> None:
+        DATA.mkdir(parents=True, exist_ok=True, mode=0o700)
+        self.files.mkdir(parents=True, exist_ok=True)
+        jar = DATA / "cookies.json"
+        load = cookies or (jar if jar.exists() else None)
+        args = ["lightpanda", "mcp", *LP_ARGS, "--cookie-jar", str(jar)] + (["--cookie", str(load)] if load else [])
+        env = dict(os.environ, LIGHTPANDA_DISABLE_TELEMETRY="true")
+        self.proc = subprocess.Popen(args, stdin=subprocess.PIPE, stdout=subprocess.PIPE, cwd=self.files, env=env,
+                                     stderr=open(CACHE / "lightpanda.log", "a"))
+        threading.Thread(target=self._read, args=(self.proc,), daemon=True).start()
+        if self.init_params is not None:  # a restart (handback): say hello again
+            self.request("initialize", self.init_params)
+            self.send({"jsonrpc": "2.0", "method": "notifications/initialized"})
+
+    def stop(self) -> None:
+        p, self.proc = self.proc, None  # the reader then knows this exit is meant
+        if p and p.poll() is None:
+            p.stdin.close()  # it saves the cookie jar as it exits
+            try:
+                p.wait(10)
+            except subprocess.TimeoutExpired:
+                p.kill()
+
+    def _read(self, proc: subprocess.Popen) -> None:
+        for line in proc.stdout:
+            try:
+                msg = json.loads(line)
+            except ValueError:
+                continue
+            slot = self.waiting.get(msg.get("id")) if isinstance(msg.get("id"), str) and "method" not in msg else None
+            if slot is not None:
+                slot.append(msg)
+                slot[0].set()
+            else:
+                emit(msg)
+        if proc is self.proc:  # not a restart: the browser is gone, and so are we
+            log("lightpanda exited")
+            os._exit(1)
+
+    def send(self, msg: dict) -> None:
+        self.proc.stdin.write((json.dumps(msg) + "\n").encode())
+        self.proc.stdin.flush()
+
+    def request(self, method: str, params: dict, timeout: float = 120) -> dict:
+        self.n += 1
+        mid = f"lpmcp-{self.n}"
+        slot: list = [threading.Event()]
+        self.waiting[mid] = slot
+        self.send({"jsonrpc": "2.0", "id": mid, "method": method, "params": params})
+        ok = slot[0].wait(timeout)
+        self.waiting.pop(mid, None)
+        if not ok:
+            raise RuntimeError(f"{method}: no answer from lightpanda within {timeout:g} s")
+        if "error" in slot[1]:
+            raise RuntimeError(slot[1]["error"].get("message", "error"))
+        return slot[1]["result"]
+
+    def tool(self, name: str, timeout: float = 120, **args) -> dict:
+        return self.request("tools/call", {"name": name, "arguments": args}, timeout)
+
+    def text(self, name: str, **args) -> str:
+        """A tool's text; an error result raises."""
+        r = self.tool(name, **args)
+        t = "\n".join(c.get("text", "") for c in r.get("content", []) if c.get("type") == "text")
+        if r.get("isError"):
+            raise RuntimeError(t)
+        return t
+
+    def js(self, script: str):
+        """Run a script (body of an async function) in the page; its value, decoded."""
+        t = self.text("evaluate", script=script)
+        try:
+            return json.loads(t)
+        except ValueError:
+            return t
+
+
+OUT_LOCK = threading.Lock()
+LP = Child(OUT_LOCK)
+
+
+def emit(msg: dict) -> None:
+    with OUT_LOCK:
+        sys.stdout.write(json.dumps(msg) + "\n")
+        sys.stdout.flush()
+
+
+def text_result(text: str, error: bool = False, **extra) -> dict:
+    return {"content": [{"type": "text", "text": text}], **({"isError": True} if error else {}), **extra}
+
+
+# ---------- the submit guard ----------
+
+def target_css(args: dict) -> str | None:
+    """The CSS selector a click/press/select targets (a backendNodeId turned into one)."""
+    if args.get("selector"):
+        return args["selector"]
+    if args.get("backendNodeId"):
+        try:
+            return json.loads(LP.text("nodeDetails", backendNodeId=args["backendNodeId"])).get("selector")
+        except (RuntimeError, ValueError):
+            return None
+    return None
+
+
+def check(name: str, args: dict) -> dict | None:
+    """What a guarded call would do: None if harmless, else {text, why, url, css}."""
+    css = target_css(args)
+    if name == "press":
+        key = str(args.get("key", ""))
+        k = key.lower()
+        enter = bool(re.search(r"enter|return", k))
+        space = k.strip() in ("space", " ") or k.endswith("+space")
+        if not (enter or space):
+            return None
+        script = fill_in(GUARD_KEY_JS, css=css, enter=enter, space=space, mod="+" in k and enter)
+    elif name == "selectOption":
+        script = fill_in(GUARD_SELECT_JS, css=css, value=str(args.get("value", "")))
+    else:
+        if css is None:  # nothing to look at: ask
+            return {"text": f"node {args.get('backendNodeId')}", "why": "an element qbctl's checks can't see", "url": "", "css": None}
+        script = fill_in(GUARD_CLICK_JS, css=css)
+    try:
+        r = LP.js(script)
+    except RuntimeError as e:
+        return {"text": css or "", "why": f"the check failed ({str(e)[:80]})", "url": "", "css": css}
+    if not isinstance(r, dict) or not r.get("found"):
+        if name == "press" and css is None:
+            return None
+        return {"text": css or "", "why": "the check can't find it (in a frame?)", "url": r.get("url", "") if isinstance(r, dict) else "", "css": None}
+    if not r.get("risky"):
+        return None
+    why = r.get("why") or ("may submit when chosen" if name == "selectOption" else
+                           "looks like a submit, pay, send or delete action (or submits a form)")
+    return {"text": r.get("text", ""), "why": why, "url": r.get("url", ""), "css": css}
+
+
+def notify(title: str, body: str, icon: str | None, actions: list[tuple[str, str]], timeout: float) -> str | None:
+    """A desktop notification with buttons; the one pressed, or None (closed, timed out, no desktop)."""
+    if not shutil.which("notify-send") or not (os.environ.get("WAYLAND_DISPLAY") or os.environ.get("DISPLAY")):
+        return None
+    cmd = ["notify-send", "--app-name=Lightpanda", "--urgency=critical", "--print-id", "--wait",
+           f"--expire-time={int(timeout * 1000)}"] + [f"--action={k}={v}" for k, v in actions]
+    if icon:
+        cmd += [f"--icon={icon}"]
+    p = subprocess.Popen(cmd + [title, body], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
+    try:
+        out, _ = p.communicate(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        p.kill()
+        out, _ = p.communicate()
+        nid = (out or "").split()[:1]
+        if nid:
+            subprocess.run(["gdbus", "call", "--session", "--dest", "org.freedesktop.Notifications", "--object-path",
+                            "/org/freedesktop/Notifications", "--method", "org.freedesktop.Notifications.CloseNotification",
+                            nid[0]], capture_output=True)
+        return None
+    lines = (out or "").split()
+    return lines[1] if len(lines) > 1 else None
+
+
+def approve(name: str, c: dict, args: dict) -> tuple[bool, str]:
+    """Ask Raja, like a sudo prompt. (approved, how)"""
+    host = urllib.parse.urlsplit(c["url"]).netloc or "the current page"
+    q = lambda s: f"\u201c{s[:60]}\u201d"  # noqa: E731
+    if name == "press":
+        title = f"Agent wants to press {args.get('key')}" + (f" on {q(c['text'])}" if c["text"] else "")
+    else:
+        title = f"Agent wants to {'choose' if name == 'selectOption' else 'press'} {q(c['text'] or '(no text)')}"
+    body = f"on {host}\n{c['why']}\n{c['url'][:120]}"
+    shot = None
+    try:
+        shot = preview_png(c.get("css"))
+    except Exception as e:  # noqa: BLE001 - the prompt works without a picture
+        log(f"preview for the prompt failed: {e}")
+    end = time.time() + APPROVAL_S
+    while (left := end - time.time()) > 1:
+        acts = [("allow", "Allow"), ("deny", "Deny")] + ([("show", "Show")] if shot else [])
+        ans = notify(title, body, str(shot) if shot else None, acts, left)
+        if ans == "show" and shot:
+            subprocess.Popen(["xdg-open", str(shot)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            continue
+        return ans == "allow", ans or "no answer"
+    return False, "no answer"
+
+
+def guarded(name: str, args: dict) -> dict | None:
+    """None to go ahead, else the refusal to return."""
+    c = check(name, args)
+    if c is None:
+        return None
+    ok, how = approve(name, c, args)
+    if ok:
+        return None
+    return text_result(f"Refused by the submit guard: {c['text']!r} {c['why']}. Raja was asked on his desktop and the "
+                       f"answer was: {how}. Don't retry it or work around it (evaluate can't press it either); ask Raja "
+                       "in chat what to do next.", error=True)
+
+
+# ---------- headless Chrome: preview ----------
+
+def chrome_bin() -> str:
+    for b in ("google-chrome-stable", "google-chrome", "chromium", "chromium-browser"):
+        if shutil.which(b):
+            return shutil.which(b)
+    raise RuntimeError("no Chrome or Chromium found")
+
+
+class Pipe:
+    """Chrome DevTools over --remote-debugging-pipe (fd 3 in, fd 4 out, NUL-separated JSON)."""
+
+    def __init__(self, args: list[str]):
+        r1, w1 = os.pipe()
+        r2, w2 = os.pipe()
+        hi = [fcntl.fcntl(f, fcntl.F_DUPFD, 10) for f in (r1, w2)]
+
+        def pre():
+            os.dup2(hi[0], 3)
+            os.dup2(hi[1], 4)
+        self.proc = subprocess.Popen(args + ["--remote-debugging-pipe"], preexec_fn=pre, pass_fds=(3, 4),
+                                     stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        for f in (r1, w2, *hi):
+            os.close(f)
+        self.w, self.r, self.buf, self.n, self.events = w1, r2, b"", 0, []
+
+    def _msg(self, timeout: float) -> dict:
+        import select
+        end = time.time() + timeout
+        while b"\0" not in self.buf:
+            if not select.select([self.r], [], [], max(0, end - time.time()))[0]:
+                raise TimeoutError("chrome did not answer")
+            chunk = os.read(self.r, 1 << 20)
+            if not chunk:
+                raise RuntimeError("chrome closed the pipe")
+            self.buf += chunk
+        m, self.buf = self.buf.split(b"\0", 1)
+        return json.loads(m)
+
+    def call(self, method: str, params: dict | None = None, sid: str | None = None, timeout: float = 15) -> dict:
+        self.n += 1
+        os.write(self.w, json.dumps({"id": self.n, "method": method, "params": params or {},
+                                     **({"sessionId": sid} if sid else {})}).encode() + b"\0")
+        while True:
+            m = self._msg(timeout)
+            if m.get("id") == self.n:
+                if "error" in m:
+                    raise RuntimeError(f"{method}: {m['error'].get('message')}")
+                return m.get("result", {})
+            self.events.append(m)
+
+    def wait_event(self, method: str, timeout: float) -> bool:
+        end = time.time() + timeout
+        while time.time() < end:
+            if any(e.get("method") == method for e in self.events):
+                return True
+            try:
+                self.events.append(self._msg(end - time.time()))
+            except TimeoutError:
+                return False
+        return False
+
+    def close(self) -> None:
+        try:
+            self.call("Browser.close", timeout=3)
+        except Exception:  # noqa: BLE001
+            pass
+        try:
+            self.proc.wait(5)
+        except subprocess.TimeoutExpired:
+            self.proc.kill()
+        os.close(self.w)
+        os.close(self.r)
+
+
+def render(html: str, png: Path, mark: bool, full: bool, width: int = 1280, height: int = 1000,
+           strip: int | None = None) -> list[Path]:
+    """Draw HTML (a mirror of the page) with headless Chrome into PNG; with STRIP, the whole page
+    (up to 30000 px) as strips STRIP px tall, PNG-01.png, PNG-02.png, ..."""
+    CACHE.mkdir(parents=True, exist_ok=True)
+    page = CACHE / "mirror.html"
+    page.write_text(html)
+    prof = tempfile.mkdtemp(prefix="chrome-", dir=CACHE)
+    c = Pipe([chrome_bin(), "--headless=new", f"--user-data-dir={prof}", "--no-first-run", "--no-default-browser-check",
+              "--disable-gpu", "--hide-scrollbars", "--mute-audio", "--disable-extensions", "about:blank"])
+    try:
+        tid = c.call("Target.createTarget", {"url": "about:blank"})["targetId"]
+        sid = c.call("Target.attachToTarget", {"targetId": tid, "flatten": True})["sessionId"]
+        c.call("Emulation.setDeviceMetricsOverride", {"width": width, "height": height, "deviceScaleFactor": 1,
+                                                       "mobile": False}, sid)
+        c.call("Emulation.setScriptExecutionDisabled", {"value": True}, sid)
+        c.call("Page.enable", {}, sid)
+        c.call("Page.navigate", {"url": page.as_uri()}, sid)
+        c.wait_event("Page.loadEventFired", 15)
+        y, h = 0, height
+        if mark or full:
+            m = c.call("Runtime.evaluate", {"expression": "JSON.stringify({h: document.documentElement.scrollHeight, "
+                       "y: (document.querySelector('[data-lpmcp-mark]')?.getBoundingClientRect().top ?? -1) + scrollY})",
+                       "returnByValue": True}, sid)["result"]["value"]
+            m = json.loads(m)
+            if full:
+                h = min(max(m["h"], height), 30000 if strip else 12000)
+            elif m["y"] >= 0:
+                y = max(0, min(m["y"] - height // 3, m["h"] - height))
+        png.parent.mkdir(parents=True, exist_ok=True)
+        clips = [(y, h)] if not strip else [(s, min(strip, h - s)) for s in range(0, h, strip)]
+        out = []
+        for i, (top, tall) in enumerate(clips, start=1):
+            shot = c.call("Page.captureScreenshot", {"format": "png", "captureBeyondViewport": True,
+                                                      "clip": {"x": 0, "y": top, "width": width, "height": tall, "scale": 1}},
+                          sid, 30)
+            f = png if not strip else png.with_name(f"{png.stem}-{i:02d}.png")
+            f.write_bytes(base64.b64decode(shot["data"]))
+            out.append(f)
+        return out
+    finally:
+        c.close()
+        shutil.rmtree(prof, ignore_errors=True)
+
+
+def preview_png(css: str | None, full: bool = False, path: Path | None = None) -> Path:
+    html = LP.js(fill_in(MIRROR_JS, css=css))
+    if not isinstance(html, str) or "<html" not in html.lower():
+        raise RuntimeError(f"could not copy the page: {str(html)[:120]}")
+    png = path or CACHE / f"preview-{int(time.time() * 1000)}.png"
+    render(html, png, mark=css is not None, full=full)
+    return png
+
+
+# ---------- a scrollable picture of the page in a Herdr tab ----------
+
+VIEW = Path(os.environ.get("XDG_CACHE_HOME", HOME / ".cache")) / "lightpanda-view"
+VIEW_TAB = "Lightpanda"
+
+
+def herdr_space() -> str | None:
+    """The Herdr space of the terminal this runs under (pi's, for the MCP server)."""
+    me = os.environ.get("HC_TERMINAL_ID")
+    try:
+        d = json.loads(subprocess.run(["herdr-app", "ls"], capture_output=True, text=True, timeout=5).stdout)
+    except (OSError, ValueError, subprocess.TimeoutExpired):
+        return None
+    for s in d.get("spaces", []):
+        if me and f'"{me}"' in json.dumps(s):
+            return s.get("id")
+    return next((s.get("id") for s in d.get("spaces", []) if s.get("active")), None)
+
+
+def show_page(url: str, title: str, focus: bool, text: bool = False) -> dict:
+    """Show the current page in the space's Lightpanda tab (mddog, which redraws when the file
+    changes; a tab is made if there is none): drawn in full as picture strips, or with TEXT as
+    Lightpanda's Markdown of it (what the agent reads: searchable, with links, no Chrome)."""
+    VIEW.mkdir(parents=True, exist_ok=True)
+    name = "view"  # one view: the latest page shown, whoever showed it
+    for old in VIEW.glob(f"{name}-*.png"):
+        old.unlink()
+    md = VIEW / f"{name}.md"
+    stamp = time.strftime("%d %b %Y, %H:%M")
+    if text:
+        body = LP.text("markdown", maxBytes=2_000_000)
+        body = re.sub(r"^(#{1,6}) ", lambda m: "#" + m.group(1) + " ", body, flags=re.M)  # under the title
+        head = f"# {title or url}\n\n{url} · read {stamp} as Lightpanda's Markdown of the page\n\n"
+        md.write_text(head + body.strip() + "\n")
+        n = len(body)
+    else:
+        html = LP.js(fill_in(MIRROR_JS, css=None))
+        if not isinstance(html, str) or "<html" not in html.lower():
+            raise RuntimeError(f"could not copy the page: {str(html)[:120]}")
+        strips = render(html, VIEW / f"{name}.png", mark=False, full=True, strip=2000)
+        md.write_text(f"# {title or url}\n\n{url} · drawn {stamp} from Lightpanda's page\n\n"
+                      + "\n\n".join(f"![part {i}]({p.name})" for i, p in enumerate(strips, start=1)) + "\n")
+        n = len(strips)
+    space = herdr_space()
+    tab = None
+    try:
+        d = json.loads(subprocess.run(["herdr-app", "ls"], capture_output=True, text=True, timeout=5).stdout)
+        s = next((s for s in d.get("spaces", []) if s.get("id") == space), {})
+        tab = next((t for t in s.get("tabs", []) if t.get("name") == VIEW_TAB), None)
+    except (OSError, ValueError, subprocess.TimeoutExpired):
+        pass
+    if tab is None:  # mddog in a new tab; an open one redraws by itself
+        args = {"name": VIEW_TAB, "folder": str(VIEW), "focus": focus,
+                "argv": [shutil.which("mdd") or str(HOME / ".local/bin/mdd"), str(md)]}
+        if space:
+            args["space"] = space
+        subprocess.run(["herdr-app", "do", "tab.new", json.dumps(args)], capture_output=True, timeout=10)
+    else:
+        if focus:
+            subprocess.run(["herdr-app", "do", "tab.select", json.dumps({"id": tab["id"]})], capture_output=True, timeout=10)
+        term = ((tab.get("terminals") or [{}])[0]).get("terminal")
+        if term and shutil.which("hc"):  # a new page starts at the top (mddog keeps the old position)
+            time.sleep(0.5)
+            subprocess.run(["hc", "keys", term, "home"], capture_output=True, timeout=5)
+    return {"what": f"{n} chars of text" if text else f"{n} strip(s)", "file": str(md), "new_tab": tab is None}
+
+
+def view(url: str, text: bool) -> None:
+    """`lightpanda-mcp view [--text] URL`: open URL in Lightpanda and show it in the Lightpanda tab."""
+    global emit
+    emit = lambda m: None  # noqa: E731
+    LP.start()
+    LP.init_params = {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "view", "version": "1"}}
+    LP.request("initialize", LP.init_params)
+    LP.send({"jsonrpc": "2.0", "method": "notifications/initialized"})
+    try:
+        print(LP.text("goto", url=url, timeout=30000).splitlines()[0])
+        try:
+            LP.text("waitForState", state="networkidle", timeout=5000)
+        except RuntimeError:
+            pass  # still busy: show what's there
+        title = LP.js("return document.title")
+        r = show_page(url, title if isinstance(title, str) else "", focus=True, text=text)
+        print(f"{r['what']} in the {VIEW_TAB} tab ({r['file']})")
+    finally:
+        LP.stop()
+
+
+# ---------- the agents' Chrome: handoff and handback ----------
+
+class WebSocket:
+    """A minimal RFC 6455 client for Chrome's DevTools port."""
+
+    def __init__(self, url: str, timeout: float = 10):
+        u = urllib.parse.urlsplit(url)
+        self.sock = socket.create_connection((u.hostname, u.port), timeout=timeout)
+        key = base64.b64encode(os.urandom(16)).decode()
+        self.sock.sendall((f"GET {u.path} HTTP/1.1\r\nHost: {u.hostname}:{u.port}\r\nUpgrade: websocket\r\n"
+                           f"Connection: Upgrade\r\nSec-WebSocket-Key: {key}\r\nSec-WebSocket-Version: 13\r\n\r\n").encode())
+        head = b""
+        while b"\r\n\r\n" not in head:
+            chunk = self.sock.recv(4096)
+            if not chunk:
+                raise RuntimeError("websocket handshake: connection closed")
+            head += chunk
+        head, self.buf = head.split(b"\r\n\r\n", 1)
+        accept = base64.b64encode(hashlib.sha1((key + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11").encode()).digest())
+        if b" 101 " not in head.split(b"\r\n", 1)[0] or accept not in head:
+            raise RuntimeError("websocket refused: " + head.split(b"\r\n", 1)[0].decode(errors="replace"))
+        self.n, self.events = 0, []
+
+    def _read(self, n: int) -> bytes:
+        while len(self.buf) < n:
+            chunk = self.sock.recv(max(65536, n - len(self.buf)))
+            if not chunk:
+                raise RuntimeError("websocket closed")
+            self.buf += chunk
+        out, self.buf = self.buf[:n], self.buf[n:]
+        return out
+
+    def _frame(self, opcode: int, data: bytes) -> None:
+        n, mask = len(data), os.urandom(4)
+        head = bytes([0x80 | opcode]) + (bytes([0x80 | n]) if n < 126 else bytes([0x80 | 126]) + n.to_bytes(2, "big")
+                                         if n < 65536 else bytes([0x80 | 127]) + n.to_bytes(8, "big"))
+        self.sock.sendall(head + mask + bytes(b ^ mask[i % 4] for i, b in enumerate(data)))
+
+    def recv(self) -> dict:
+        parts = []
+        while True:
+            b1, b2 = self._read(2)
+            n = b2 & 0x7F
+            n = int.from_bytes(self._read(2 if n == 126 else 8), "big") if n >= 126 else n
+            mask = self._read(4) if b2 & 0x80 else None
+            data = self._read(n)
+            if mask:
+                data = bytes(b ^ mask[i % 4] for i, b in enumerate(data))
+            op = b1 & 0x0F
+            if op == 0x8:
+                raise RuntimeError("websocket closed by chrome")
+            if op == 0x9:
+                self._frame(0xA, data)
+                continue
+            if op == 0xA:
+                continue
+            parts.append(data)
+            if b1 & 0x80:
+                return json.loads(b"".join(parts))
+
+    def call(self, method: str, params: dict | None = None, sid: str | None = None, timeout: float = 15) -> dict:
+        self.n += 1
+        self.sock.settimeout(timeout)
+        self._frame(0x1, json.dumps({"id": self.n, "method": method, "params": params or {},
+                                     **({"sessionId": sid} if sid else {})}).encode())
+        while True:
+            m = self.recv()
+            if m.get("id") == self.n:
+                if "error" in m:
+                    raise RuntimeError(f"{method}: {m['error'].get('message')}")
+                return m.get("result", {})
+            self.events.append(m)
+
+    def wait_event(self, method: str, timeout: float) -> bool:
+        end = time.time() + timeout
+        while time.time() < end:
+            if any(e.get("method") == method for e in self.events):
+                return True
+            self.sock.settimeout(max(0.05, end - time.time()))
+            try:
+                self.events.append(self.recv())
+            except (socket.timeout, TimeoutError):
+                return False
+        return False
+
+
+def chrome_port() -> int | None:
+    try:
+        port = int((CHROME_PROFILE / "DevToolsActivePort").read_text().split()[0])
+        urllib.request.urlopen(f"http://127.0.0.1:{port}/json/version", timeout=2).close()
+        return port
+    except (OSError, ValueError, IndexError):
+        return None
+
+
+def chrome_running() -> bool:
+    """The agents' Chrome is open (its profile lock points at a live process)."""
+    try:
+        pid = int(os.readlink(CHROME_PROFILE / "SingletonLock").rsplit("-", 1)[1])
+        os.kill(pid, 0)
+        return True
+    except (OSError, ValueError, IndexError):
+        return False
+
+
+def agent_chrome(start: bool) -> WebSocket:
+    """The agents' Chrome (its own profile, a DevTools port on 127.0.0.1), started if START."""
+    port = chrome_port()
+    if port is None:
+        if chrome_running():
+            raise RuntimeError(f"the agents' Chrome ({CHROME_PROFILE}) is open without a DevTools port: close it and "
+                               "try again (handoff starts it with one)")
+        if not start:
+            raise RuntimeError("the agents' Chrome isn't running: nothing to hand back")
+        CHROME_PROFILE.mkdir(parents=True, exist_ok=True, mode=0o700)
+        (CHROME_PROFILE / "DevToolsActivePort").unlink(missing_ok=True)
+        launch = ([shutil.which("uwsm-app"), "--"] if shutil.which("uwsm-app") else []) + [
+            chrome_bin(), f"--user-data-dir={CHROME_PROFILE}", "--remote-debugging-port=0", "--no-first-run",
+            "--no-default-browser-check", "--class=agent-chrome"]
+        subprocess.Popen(launch, start_new_session=True, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                         stderr=subprocess.DEVNULL)
+        end = time.time() + 20
+        while (port := chrome_port()) is None:
+            if time.time() > end:
+                raise RuntimeError("the agents' Chrome did not start")
+            time.sleep(0.3)
+    with urllib.request.urlopen(f"http://127.0.0.1:{port}/json/version", timeout=5) as r:
+        return WebSocket(json.load(r)["webSocketDebuggerUrl"])
+
+
+def parse_cookies(text: str) -> list[dict]:
+    """getCookies' lines ('name=value; domain=d; path=/; Secure; HttpOnly') as CDP cookies."""
+    out = []
+    for line in text.splitlines():
+        parts = [p.strip() for p in line.split(";")]
+        if not parts or "=" not in parts[0]:
+            continue
+        name, value = parts[0].split("=", 1)
+        c = {"name": name, "value": value, "path": "/"}
+        for p in parts[1:]:
+            k, _, v = p.partition("=")
+            k = k.lower()
+            if k in ("domain", "path"):
+                c[k] = v
+            elif k == "secure":
+                c["secure"] = True
+            elif k == "httponly":
+                c["httpOnly"] = True
+            elif k == "samesite" and v:
+                c["sameSite"] = v.capitalize()
+            elif k == "expires" and v.replace(".", "").isdigit():
+                c["expires"] = float(v)
+        if "domain" in c:
+            out.append(c)
+    return out
+
+
+def site(host: str) -> str:
+    """The registrable domain, roughly: example.com, example.co.in."""
+    labels = host.lstrip(".").split(".")
+    n = 3 if len(labels) >= 3 and len(labels[-2]) <= 3 and len(labels[-1]) == 2 else 2
+    return ".".join(labels[-n:])
+
+
+HANDOFF = DATA / "handoff.json"
+
+
+def do_handoff(args: dict) -> dict:
+    url = LP.text("getUrl").strip()
+    if not url.startswith("http"):
+        return text_result(f"nothing to hand off: the page is {url!r}", error=True)
+    cookies = parse_cookies(LP.text("getCookies", all=True))
+    if not args.get("allCookies"):
+        base = site(urllib.parse.urlsplit(url).hostname or "")
+        cookies = [c for c in cookies if site(c["domain"]) == base]
+    state = LP.js(STORAGE_JS)
+    ws = agent_chrome(start=True)
+    ws.call("Storage.setCookies", {"cookies": cookies})
+    pages = [t for t in ws.call("Target.getTargets")["targetInfos"] if t["type"] == "page"]
+    blank = next((t for t in pages if t["url"] in ("about:blank", "chrome://newtab/", "chrome://new-tab-page/")), None)
+    tid = blank["targetId"] if blank else ws.call("Target.createTarget", {"url": "about:blank"})["targetId"]
+    sid = ws.call("Target.attachToTarget", {"targetId": tid, "flatten": True})["sessionId"]
+    ws.call("Page.enable", {}, sid)
+    boot = ws.call("Page.addScriptToEvaluateOnNewDocument",
+                   {"source": storage_restore_js(state["origin"], state["local"], state["session"])}, sid)["identifier"]
+    ws.call("Page.navigate", {"url": url}, sid, 30)
+    ws.wait_event("Page.loadEventFired", 20)
+    ws.call("Page.removeScriptToEvaluateOnNewDocument", {"identifier": boot}, sid)
+    filled = 0
+    if state["fields"]:
+        r = ws.call("Runtime.evaluate", {"expression": "(() => {" + fill_in(RESTORE_FIELDS_JS, fields=state["fields"]) + "})()",
+                                         "returnByValue": True}, sid)
+        filled = (r.get("result") or {}).get("value") or 0
+    ws.call("Target.activateTarget", {"targetId": tid})
+    HANDOFF.write_text(json.dumps({"target": tid, "url": url, "time": time.time()}))
+    return text_result(f"Opened {url} in the agents' Chrome window, with {len(cookies)} cookies, "
+                       f"{len(state['local'])} localStorage items and {filled} of {len(state['fields'])} typed fields. "
+                       "Tell Raja it's there. When he's done (say, after logging in), call handback to carry on here.")
+
+
+def do_handback(args: dict) -> dict:
+    ws = agent_chrome(start=False)
+    pages = [t for t in ws.call("Target.getTargets")["targetInfos"]
+             if t["type"] == "page" and t["url"].startswith("http")]
+    try:
+        want = json.loads(HANDOFF.read_text()).get("target")
+    except (OSError, ValueError):
+        want = None
+    if args.get("url"):
+        pages = [t for t in pages if t["url"].startswith(args["url"])]
+    t = next((p for p in pages if p["targetId"] == want), None) or (pages[0] if pages else None)
+    if t is None:
+        return text_result("no web page open in the agents' Chrome to hand back", error=True)
+    sid = ws.call("Target.attachToTarget", {"targetId": t["targetId"], "flatten": True})["sessionId"]
+    r = ws.call("Runtime.evaluate", {"expression": "(() => {" + STORAGE_JS + "})()", "returnByValue": True}, sid)
+    state = r["result"]["value"]
+    base = site(urllib.parse.urlsplit(state["url"]).hostname or "")
+    every = ws.call("Storage.getCookies")["cookies"]
+    keep = every if args.get("allCookies") else [c for c in every if site(c["domain"]) == base]
+    if args.get("close"):
+        ws.call("Target.closeTarget", {"targetId": t["targetId"]})
+    # Lightpanda takes cookies at start: save its jar (it writes it on exit), add these, start again.
+    LP.stop()
+    jar = DATA / "cookies.json"
+    try:
+        have = json.loads(jar.read_text())
+    except (OSError, ValueError):
+        have = []
+    key = lambda c: (c["name"], c["domain"].lstrip("."), c.get("path", "/"))
+    new = {key(c) for c in keep}
+    fields = ("name", "value", "domain", "path", "expires", "httpOnly", "secure", "sameSite")
+    merged = [c for c in have if key(c) not in new] + [{k: c[k] for k in fields if k in c and c[k] not in (None, "")} for c in keep]
+    for c in merged:
+        if c.get("expires", 0) < 0:
+            c.pop("expires")
+    fd = os.open(jar, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w") as f:
+        json.dump(merged, f)
+    LP.start(cookies=jar)
+    LP.text("goto", url=state["url"], timeout=30000)
+    if state["local"] or state["session"]:
+        LP.js(storage_restore_js(state["origin"], state["local"], state["session"]) + "; return 1;")
+        LP.text("goto", url=state["url"], timeout=30000)
+    return text_result(f"Back in Lightpanda at {state['url']}, with {len(keep)} cookies for {base} from Chrome "
+                       f"and {len(state['local'])} localStorage items. The Chrome tab is "
+                       f"{'closed' if args.get('close') else 'still open'}. Earlier Lightpanda pages are gone; read the page again.")
+
+
+# ---------- extra tools and the tool list ----------
+
+EXTRA_TOOLS = [
+    {"name": "upload", "description": "Attach local file(s) to a file field: the field the selector or backendNodeId names, "
+     "the one inside it, or the one beside it (an 'Upload' button); with no file field near, the files are dropped on the "
+     "element (a drop zone). Up to 10 MB in total. Never submits.",
+     "inputSchema": {"type": "object", "properties": {
+         "selector": {"type": "string", "description": "CSS selector of the file field, its button or the drop zone."},
+         "backendNodeId": {"type": "integer", "description": "Or the backend node ID of one."},
+         "paths": {"type": "array", "items": {"type": "string"}, "description": "Local files (absolute or ~/...)."}},
+         "required": ["paths"]}},
+    {"name": "preview", "description": "Draw the current page as headless Chrome would show it (real fonts, colours, images) "
+     "and return the PNG: to see the layout, or to show Raja a filled form before anything is submitted. It's drawn from a "
+     "copy of the page with the values typed in, so script-drawn parts (charts, canvas) are missing and passwords blank. "
+     "Optional `selector`: outline that element in red and centre it. `fullPage`: the whole page, not one screen.",
+     "inputSchema": {"type": "object", "properties": {
+         "selector": {"type": "string", "description": "Optional CSS selector of an element to outline and centre."},
+         "fullPage": {"type": "boolean", "description": "The whole page height (up to 12000 px)."},
+         "show": {"type": "string", "enum": ["picture", "text"], "description": "Also show Raja the whole page in the "
+                  "'Lightpanda' tab of his Herdr space (made if missing, redrawn if open; it doesn't take the focus): "
+                  "'picture' = scrollable drawn strips (forms, layout); 'text' = Lightpanda's Markdown of the page "
+                  "(reading: searchable, with links, instant)."},
+         "path": {"type": "string", "description": "Optional file to save the PNG to as well (absolute or ~/...)."}}}},
+    {"name": "handoff", "description": "Hand the current page to Raja: open it in a visible Chrome window (the agents' own "
+     "Chrome profile) with this session's cookies, storage and typed form values. For what needs his hands or eyes: a "
+     "login with 2FA or a captcha, a payment, a check of a page Lightpanda can't show. Afterwards call handback.",
+     "inputSchema": {"type": "object", "properties": {
+         "allCookies": {"type": "boolean", "description": "Send every cookie, not just the site's."}}}},
+    {"name": "handback", "description": "Bring the page Raja worked on in the agents' Chrome back into Lightpanda: its "
+     "cookies for that site (his login), storage and address; then carry on here. Lightpanda restarts, so earlier pages "
+     "and popups are gone.",
+     "inputSchema": {"type": "object", "properties": {
+         "url": {"type": "string", "description": "Optional URL prefix of the Chrome tab to take (default: the tab handoff opened, else the first)."},
+         "close": {"type": "boolean", "description": "Close that Chrome tab afterwards."},
+         "allCookies": {"type": "boolean", "description": "Take every cookie in the agents' Chrome, not just the site's."}}}},
+]
+
+GUARD_NOTE = (" Guarded: if this looks like a submit, pay, send or delete action, Raja is asked on his desktop and the "
+              "call waits for his answer; a refusal is final for this action.")
+
+
+def tool_list(result: dict) -> dict:
+    tools = []
+    for t in result.get("tools", []):
+        if t["name"] in HIDDEN:
+            continue
+        t = json.loads(json.dumps(t))
+        if t["name"] in ("click", "press", "selectOption"):
+            t["description"] += GUARD_NOTE
+        elif t["name"] in ("evaluate", "waitForScript"):
+            t["description"] += (" Scripts here may read and fill but not click, submit, navigate, fetch or fire "
+                                 "events: use the click/press tools, which check for submit buttons.")
+        elif t["name"] in ("download", "screenshot"):
+            t["description"] += (" `path` may be absolute or ~/... (relative paths go under ~/Downloads); folders are "
+                                 "made, and an existing file is never overwritten (a ' (2)' name is used).")
+        tools.append(t)
+    return {**result, "tools": tools + EXTRA_TOOLS}
+
+
+def claim(path: Path) -> Path:
+    """PATH, or 'name (2).ext', ...: the first that doesn't exist, created empty."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    for i in range(1, 10000):
+        p = path if i == 1 else path.with_name(f"{path.stem} ({i}){path.suffix}")
+        try:
+            os.close(os.open(p, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o644))
+            return p
+        except FileExistsError:
+            continue
+    raise RuntimeError(f"no free name for {path}")
+
+
+def with_path(name: str, args: dict) -> dict:
+    """download/screenshot to any path: Lightpanda writes a staging file, we move it."""
+    want = Path(args["path"]).expanduser()
+    want = want if want.is_absolute() else DOWNLOADS / want
+    stage = f"stage-{time.time_ns()}{want.suffix}"
+    r = LP.tool(name, **(args | {"path": stage}), timeout=300)
+    src = LP.files / stage
+    if r.get("isError") or not src.exists():
+        src.unlink(missing_ok=True)
+        return r
+    dest = claim(want)
+    shutil.move(src, dest)
+    for c in r.get("content", []):
+        if c.get("type") == "text":
+            c["text"] = c["text"].replace(str(src), str(dest)).replace(stage, str(dest))
+    return r
+
+
+def do_upload(args: dict) -> dict:
+    css = target_css(args)
+    if not css:
+        return text_result("give a selector or backendNodeId", error=True)
+    files, total = [], 0
+    for p in args.get("paths") or []:
+        f = Path(p).expanduser()
+        if not f.is_file():
+            return text_result(f"no such file: {f}", error=True)
+        total += f.stat().st_size
+        if total > UPLOAD_MAX:
+            return text_result("over 10 MB in total: hand it to Raja (handoff) to upload by hand", error=True)
+        files.append({"name": f.name, "type": mimetypes.guess_type(f.name)[0] or "application/octet-stream",
+                      "b64": base64.b64encode(f.read_bytes()).decode()})
+    if not files:
+        return text_result("give the files in `paths`", error=True)
+    try:
+        r = LP.js(fill_in(UPLOAD_JS, css=css, files=files))
+    except RuntimeError as e:
+        return text_result(str(e), error=True)
+    return text_result(json.dumps(r, ensure_ascii=False), error=not (isinstance(r, dict) and r.get("ok")))
+
+
+def do_preview(args: dict) -> dict:
+    note = ""
+    if args.get("show"):
+        url = LP.text("getUrl").strip()
+        title = LP.js("return document.title")
+        r = show_page(url, title if isinstance(title, str) else "", focus=False, text=args["show"] == "text")
+        note = f" Shown to Raja in the {VIEW_TAB} tab ({r['what']}, {'new tab' if r['new_tab'] else 'redrawn'})."
+    path = None
+    if args.get("path"):
+        p = Path(args["path"]).expanduser()
+        path = claim(p if p.is_absolute() else DOWNLOADS / p)
+    png = preview_png(args.get("selector"), bool(args.get("fullPage")), path)
+    return {"content": [{"type": "image", "mimeType": "image/png", "data": base64.b64encode(png.read_bytes()).decode()},
+                        {"type": "text", "text": f"Preview saved to {png} (drawn by headless Chrome from a copy of the page)." + note}]}
+
+
+def call_tool(name: str, args: dict) -> dict | None:
+    """Our answer to a tools/call, or None to pass it to Lightpanda as it is."""
+    if name in HIDDEN:
+        return text_result(f"{name} is not available here", error=True)
+    if name == "upload":
+        return do_upload(args)
+    if name == "preview":
+        return do_preview(args)
+    if name == "handoff":
+        return do_handoff(args)
+    if name == "handback":
+        return do_handback(args)
+    if name in ("click", "press", "selectOption"):
+        return guarded(name, args)
+    if name in ("evaluate", "waitForScript") and SCRIPT_ACTS.search(str(args.get("script", ""))):
+        url = LP.text("getUrl").strip()
+        if not (ALLOW_SUBMIT and url.startswith(ALLOW_SUBMIT)):
+            return text_result("Refused: scripts here may read and fill, not click, submit, navigate, fetch or fire "
+                               "events. Use click / press / selectOption / setChecked (they check for submit buttons) "
+                               "or goto.", error=True)
+    if name in ("download", "screenshot") and args.get("path"):
+        return with_path(name, args)
+    return None
+
+
+# ---------- main loop ----------
+
+def handle(msg: dict) -> None:
+    method, mid = msg.get("method"), msg.get("id")
+    if mid is None or method is None:  # a notification, or a reply to the child
+        LP.send(msg)
+        return
+    try:
+        if method == "initialize":
+            LP.init_params = msg.get("params") or {}
+            r = LP.request("initialize", LP.init_params)
+            r["instructions"] = (r.get("instructions") or "") + (
+                "\n\nThis server wraps Lightpanda with a submit guard: click/press/selectOption that would submit, pay, "
+                "send or delete ask Raja on his desktop first, and evaluate may not click. Extra tools: upload, preview "
+                "(a real-looking screenshot via headless Chrome), handoff/handback (move the session to a visible "
+                "Chrome window for Raja and back). search, login, acceptCookies, classify, run and save are hidden.")
+            emit({"jsonrpc": "2.0", "id": mid, "result": r})
+        elif method == "tools/list":
+            emit({"jsonrpc": "2.0", "id": mid, "result": tool_list(LP.request("tools/list", msg.get("params") or {}))})
+        elif method == "tools/call":
+            p = msg.get("params") or {}
+            r = call_tool(p.get("name", ""), p.get("arguments") or {})
+            if r is None:
+                LP.send(msg)  # Lightpanda answers the client directly
+            else:
+                emit({"jsonrpc": "2.0", "id": mid, "result": r})
+        else:
+            LP.send(msg)
+    except Exception as e:  # noqa: BLE001 - report, keep serving
+        emit({"jsonrpc": "2.0", "id": mid, "result": text_result(f"lightpanda-mcp: {e}", error=True)})
+
+
+def selftest() -> None:
+    """Start, list tools, open a practice form, check the guard says what it would ask."""
+    global emit
+    seen = []
+    emit = lambda m: seen.append(m)  # noqa: E731
+    LP.start()
+    LP.init_params = {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "selftest", "version": "0"}}
+    LP.request("initialize", LP.init_params)
+    LP.send({"jsonrpc": "2.0", "method": "notifications/initialized"})
+    names = [t["name"] for t in tool_list(LP.request("tools/list", {}))["tools"]]
+    print(f"{len(names)} tools:", ", ".join(names))
+    LP.text("goto", url="https://www.selenium.dev/selenium/web/web-form.html")
+    print("guard on the Submit button:", check("click", {"selector": "button[type=submit]"}))
+    print("guard on a text field:     ", check("click", {"selector": "#my-text-id"}))
+    print("guard on Enter in the form:", check("press", {"key": "Enter", "selector": "#my-text-id"}))
+    print("evaluate that clicks:      ", call_tool("evaluate", {"script": "document.querySelector('button').click()"})["content"][0]["text"][:60])
+    LP.stop()
+
+
+def main() -> None:
+    CACHE.mkdir(parents=True, exist_ok=True)
+    if sys.argv[1:] == ["--selftest"]:
+        selftest()
+        return
+    if sys.argv[1:2] == ["view"] and sys.argv[-1:] and len(sys.argv) in (3, 4) and sys.argv[2:-1] in ([], ["--text"]):
+        global PROFILE, DATA
+        if "LPMCP_PROFILE" not in os.environ:  # its own cookies, apart from the agents'
+            PROFILE, DATA = "view", DATA.parent / "view"
+        try:
+            view(sys.argv[-1], text="--text" in sys.argv)
+        finally:
+            shutil.rmtree(CACHE, ignore_errors=True)
+        return
+    if sys.argv[1:]:
+        print(__doc__)
+        return
+    LP.start()
+    try:
+        for line in sys.stdin:
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                msg = json.loads(line)
+            except ValueError:
+                continue
+            handle(msg)
+    finally:
+        LP.stop()
+        shutil.rmtree(CACHE, ignore_errors=True)
+
+
+if __name__ == "__main__":
+    main()

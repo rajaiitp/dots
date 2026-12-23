@@ -1,7 +1,6 @@
 // Ctrl-click a URL in any terminal: read it in the web tab (reader mode) instead
 // of the system browser. An open web tab is reused and brought forward; else a
-// new tab is made. Pages that need JavaScript offer the Browser tab (qutebrowser)
-// from there. Remove the link_handlers entry in mod.json to go back to the
+// new tab is made. Remove the link_handlers entry in mod.json to go back to the
 // system browser.
 
 import { run, panes, setShared } from "herdr";

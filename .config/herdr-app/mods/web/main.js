@@ -3,11 +3,12 @@
 //
 // bin/web-fetch gets the page and turns its main content into Markdown (pandoc);
 // Herdr draws that natively. No JavaScript runs, so a page that is only a JS
-// shell says so and offers the full browser: qutebrowser in the Browser tab (web-open).
+// shell says so.
 //
 // Keys: Ctrl+L edit the address · Enter go · Alt+←/→ back/forward · Ctrl+R reload
-//       Ctrl+B open in qutebrowser · Esc close the tab. Links in the page are clickable.
-// Bookmarks: ~/.config/herdr-app/web-bookmarks.json ({ name, url, browser?: true }).
+//       Esc close the tab. Links in the page are clickable.
+// Bookmarks: ~/.config/herdr-app/web-bookmarks.json ({ name, url, browser?: true });
+// browser: true opens that one in the default browser (a JavaScript app such as Audiobooks).
 
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input, TextView } from "gpui-base";
@@ -131,14 +132,10 @@ export default class Web extends View {
     cx.spawn(async (cx) => { await this.open(this.history[this.at], cx, { push: false }); cx.notify(); });
   }
 
-  // Hand the page to the full browser (qutebrowser in the Browser tab) and get out of its way.
+  // A browser: true bookmark: open it in the default browser.
   browser(url) {
-    const target = url ?? this.page?.url ?? this.normalize(this.input.value());
-    if (!target) return;
-    const open = `${home()}/.config/qutebrowser/web-open`;
-    exec("sh", ["-c", 'setsid -f "$0" "$1" </dev/null >/dev/null 2>&1', open, target], { timeout: 5000 })
-      .catch((e) => notify({ title: "Web", body: `web-open failed: ${e?.message ?? e}`, level: "error" }));
-    this.close();
+    exec("sh", ["-c", 'setsid -f xdg-open "$0" </dev/null >/dev/null 2>&1', url], { timeout: 5000 })
+      .catch((e) => notify({ title: "Web", body: `xdg-open failed: ${e?.message ?? e}`, level: "error" }));
   }
 
   // In an overlay: close it. In a tab (the usual case): close the tab.
@@ -183,12 +180,7 @@ export default class Web extends View {
     } else if (page?.needs_js) {
       body = v_flex().p(16).gap(10).items_start()
         .child(div().font_semibold().text_color(t.foreground).child(page.title || page.url))
-        .child(div().text_color(t.muted).child("This page is a JavaScript app: the server only sends an empty shell, so there is nothing to read here."))
-        .child(h_flex().id("needs-js-open").h(30).px(12).items_center().gap(6).rounded(7).flex_none()
-          .bg(t.solid).text_color(t.solid_foreground).cursor_pointer()
-          .on_click(() => this.browser())
-          .child(svg("mods/workspace-chrome/monitor.svg").size(13))
-          .child("Open in browser  (Ctrl+B)"));
+        .child(div().text_color(t.muted).child("This page is a JavaScript app: the server only sends an empty shell, so there is nothing to read here."));
     } else if (page) {
       body = TextView.markdown(`web-page-${this.pageId}`, page.markdown || "*Nothing to show.*")
         .selectable(true).scrollable(true)
@@ -207,7 +199,6 @@ export default class Web extends View {
         if (k === "escape") this.close();
         else if (ctrl && k === "l") { this.input.focus(); this.input.set_selected_range?.({ start: 0, end: this.input.value().length }); }
         else if (ctrl && k === "r") this.reload(cx);
-        else if (ctrl && k === "b") this.browser();
         else if (alt && k === "left") this.back(cx);
         else if (alt && k === "right") this.forward(cx);
         else return;
@@ -223,7 +214,6 @@ export default class Web extends View {
         .child(h_flex().flex_1().h(28).px(8).gap(6).items_center().rounded(7).border_1().border_color(t.border).bg(t.input)
           .child(svg("mods/workspace-chrome/search.svg").size(13).flex_none().text_color(t.dim))
           .child(Input.new(this.input).flex_1().h_full().text_size(12.5).text_color(t.foreground)))
-        .child(iconButton("web-browser", "monitor", "Open in browser", true, () => this.browser()))
         .child(iconButton("web-close", "x", "Close", true, () => this.close())))
       // Bookmarks
       .child(h_flex().h(30).flex_none().px(8).gap(2).items_center().overflow_hidden().border_b_1().border_color(t.border)
@@ -234,6 +224,6 @@ export default class Web extends View {
       .child(h_flex().h(24).flex_none().px(10).gap(12).items_center().text_size(11).text_color(t.dim).border_t_1().border_color(t.border)
         .child(div().flex_1().min_w(0).truncate().child(title))
         .child(div().flex_none().child(meta))
-        .child(div().flex_none().child("Ctrl+L address · Alt+←/→ · Ctrl+B browser · Esc")));
+        .child(div().flex_none().child("Ctrl+L address · Alt+←/→ · Esc")));
   }
 }

@@ -12,6 +12,12 @@
       "exposure": "direct",
       "timeout": 180,
       "description": "Read, scroll, click and fill forms in browser tabs the user handed over via the Browser Agent extension"
+    },
+    "lightpanda": {
+      "command": "~/.local/bin/lightpanda-mcp",
+      "exposure": "deferred",
+      "timeout": 180,
+      "description": "Headless web browser (Lightpanda) for reading pages, filling forms, uploads and downloads; submit-like clicks ask Raja on his desktop first; handoff opens the page in a visible Chrome for him"
     }
   }
 }

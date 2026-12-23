@@ -9,7 +9,7 @@ machine itself.
 - **Dotfiles**, linked into `$HOME` by `install.sh`:
   - `.config/`: Hyprland (`hypr`, CachyOS's setup combined with personal files),
     Noctalia, Ghostty, Herdr (`herdr`, `herdr-app`, `herdr-core`, `herdr-resume`),
-    Neovim, qutebrowser, mddog, tuios, tuicr, tmux, mise, PipeWire and
+    Neovim, mddog, tuios, tuicr, tmux, mise, PipeWire and
     WirePlumber fixes, git, zsh, starship, and user services (`systemd/user`).
   - `.zshrc`, `.zimrc`, `.gitconfig`, `mimeapps.list` (default apps).
   - `.local/bin/`: personal scripts.

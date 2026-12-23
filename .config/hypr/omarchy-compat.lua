@@ -1,5 +1,5 @@
 -- Stand-in for Omarchy's `o` helper, so the personal files here that use o.bind,
--- o.window and friends (bindings, workspaces, autostart, herdr-browser, qbctl) work on
+-- o.window and friends (bindings, workspaces, autostart) work on
 -- CachyOS. Cut down from Omarchy's default/hypr/helpers.lua (MIT licence). Omarchy's
 -- launchers, menus and panels map to Noctalia or plain apps; unmapped ones notify.
 

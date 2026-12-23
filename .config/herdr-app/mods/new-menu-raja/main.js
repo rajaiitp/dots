@@ -60,10 +60,6 @@ export default class NewMenu extends View {
         run("tab.new", { name: agent.name, space: space?.id, argv: agent.run });
       })
       .child(this.row("terminal", svg("icons/shell.svg").size(14), "Terminal", () => run("tab.new", { space: space?.id }), shortcut("tab.new")))
-      // qutebrowser as a tab (mods/browser + ~/.local/bin/herdr-browser). Ctrl+Shift+B does the same.
-      .child(this.row("browser", svg("mods/browser/globe.svg").size(14), "Browser", () => run("tabs-raja.browser"), "Ctrl+Shift+B"))
-      // The agents' own browser (qbctl --profile agent) in a tab; separate logins.
-      .child(this.row("agent-browser", svg("mods/browser/globe.svg").size(14).text_color(t.dim), "Agent browser", () => run("tabs-raja.agent-browser"), "agents"))
       .child(div().px(9).pt(8).pb(4).text_size(11).text_color(t.dim).child("Start an agent"))
       .child(v_flex().flex_1().min_h(0).overflow_y_scrollbar()
         .children(choices.map((a, i) => this.row(a.key, a.tint ? svg(a.icon).size(14).text_color(t.foreground) : image(a.icon).size(14), a.name,

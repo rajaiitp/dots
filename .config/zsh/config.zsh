@@ -9,3 +9,6 @@ export PI_CACHE_RETENTION=long
 
 [[ -r "${XIAOMI_PROJECTS_ROOT:-$HOME/xiaomi-pad-projects}/host/tablet.zsh" ]] &&
   source "${XIAOMI_PROJECTS_ROOT:-$HOME/xiaomi-pad-projects}/host/tablet.zsh"
+
+# Lightpanda (headless browser) sends usage telemetry unless this is set.
+export LIGHTPANDA_DISABLE_TELEMETRY=true

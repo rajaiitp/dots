@@ -43,8 +43,8 @@ link() {
 
 # Whole folders in ~/.config. Files the apps write there are kept out of git by .gitignore.
 CONFIG_DIRS=(
-  ghostty git herdr herdr-app herdr-core herdr-resume hypr mddog mise noctalia nvim
-  pipewire plannotator-tui qutebrowser tmux tuicr tuios wireplumber zsh
+  environment.d ghostty git herdr herdr-app herdr-core herdr-resume hypr mddog mise noctalia nvim
+  pipewire plannotator-tui tmux tuicr tuios webwatch wireplumber zsh
 )
 
 link_all() {
@@ -64,8 +64,6 @@ link_all() {
   done
   # Commands that live inside the linked folders.
   link "$HOME/.config/herdr-app/mods/md-view/mdd-wrapper.sh" "$HOME/.local/bin/mdd"
-  link "$DOTS/.config/herdr-app/mods/browser/bin/herdr-browser" "$HOME/.local/bin/herdr-browser"
-  link "$DOTS/.config/qutebrowser/bin/qbctl" "$HOME/.local/bin/qbctl"
   link "$HOME/.pi/agent/extensions/chief/bin/chief-merge" "$HOME/.local/bin/chief-merge"
 }
 

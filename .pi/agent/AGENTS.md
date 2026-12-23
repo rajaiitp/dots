@@ -184,46 +184,42 @@ In every session where you talk with Raja directly:
 
 ## Browser automation
 
-- Drive a browser with `qbctl` (see `qbctl --help`). Use the agent browser,
-  `qbctl --profile agent`: a separate qutebrowser for your Herdr space, with
-  that space's own logins. It never touches Raja's windows or other spaces'
-  agent browsers. It shows in your space's "Agent browser" tab, which qbctl
-  opens without switching to it, so Raja can watch. Outside a Herdr terminal
-  (a `systemd-run` job), pass `--space ID` or set `QBCTL_SPACE`. Use Raja's
-  own browser (no `--profile`) only for a site that needs his login, and only
-  when he agrees.
-- For forms: `qbctl form` lists every field (label, value, required, options,
-  errors) and the buttons. `qbctl fill-form '{"Label": value}'` fills by label
-  (text, choices, dropdowns, checkboxes, files), and `qbctl upload CSS FILE`
-  attaches files. Run `form` again afterwards to check values and errors.
-  In the agent browser, `form` also lists fields inside frames, with refs like
-  `frame1:#email` that the other commands take. If two fields share a label,
-  use their refs. `qbctl js` sees the DOM, not the page's JS globals; add
-  `--main` for those (`window.__NEXT_DATA__`) and `--frame N` for a frame.
-- The submit guard refuses (exit code 4) clicks, choices and keys that submit,
-  apply, pay, send or delete. Ask Raja before rerunning with `--confirm`. For
-  a run he approved on one site (say, many report downloads), set
-  `QBCTL_ALLOW_SUBMIT=URL-PREFIX`. Never get round it with `qbctl js` or
-  `qbctl cmd`.
-- A JavaScript alert or confirm freezes the page: every command then fails
-  with "a dialog may be open". Close it with `qbctl dialog dismiss`;
-  `dialog accept` needs `--confirm`.
-- The Browser Agent MCP tools work only in a Chrome or Firefox tab Raja hands
-  over. They can't run JavaScript or see downloads.
+- Browse with the `lightpanda` MCP server (tools `mcp__lightpanda__*`; find
+  them with tool search). It's a headless browser: no window, nothing of
+  Raja's touched, its own cookies (`lightpanda-mcp --help`). Read with `tree`,
+  `markdown` or `extract`; act with `click`, `fill`, `selectOption`,
+  `setChecked`, `press` and `upload`; `detectForms` lists a form's fields.
+- The submit guard: a click, key or choice that would submit, apply, pay,
+  send or delete asks Raja on his desktop, and the call waits for his answer.
+  A refusal is final: don't retry it or work around it, ask him in chat.
+  `evaluate` may read and fill but not click, submit or navigate.
+- Show Raja a filled form with `preview`, a PNG drawn by headless Chrome,
+  before he approves a submit. With `show: "picture"` it also appears in the
+  "Lightpanda" tab of his Herdr space, scrollable; `show: "text"` puts the
+  page's Markdown there instead, for something he should read. Lightpanda's
+  own `screenshot` only outlines boxes.
+- Lightpanda has limits: no pixels, no `<frameset>` pages (open the frame's
+  URL instead), and it answers JavaScript dialogs itself with Cancel (to
+  answer a prompt, set `window.prompt` with `evaluate` first). Pages that
+  check for a mouse (`pointer: fine`) may show their touch layout.
+- When a page needs Raja's hands or eyes (2FA, a captcha, a payment, a page
+  that won't work here), call `handoff`. It opens the page, logged in, in the
+  agents' Chrome window. After he's done, `handback` brings the login back.
+- Raja's own browser is Chrome. The Browser Agent MCP tools work only in a
+  Chrome tab he hands over. They can't run JavaScript or see downloads.
 - Before any bulk download, read the site's terms of use. If they restrict
   downloading or storing data, ask Raja. Use the site's own controls; call its
   data endpoints directly only if Raja approves.
-- Pass `--expect-url PREFIX` (or set `QBCTL_EXPECT_URL`) for a whole run, so
-  qbctl refuses (exit code 3) instead of acting on some other page.
-- Fetch files with `qbctl download --dir DIR`. It waits until each file is
-  complete and never overwrites one. Check each file (open or parse it)
-  before the next.
+- Fetch files with `download` (sent with the session's cookies; absolute
+  paths; it never overwrites a file). Check each file (open or parse it)
+  before the next. A file the page builds itself (an "Export" button) needs a
+  hook in the page: see `~/Projects/iex_price/scripts/iex_export_lightpanda.py`.
 - Keep a human pace: one action at a time, a few seconds between requests.
-  Log every step. Run long jobs as a resumable script in a `systemd-run
-  --user` unit.
-- Change browser settings only with `:set --temp`, and restore them. When
-  done, close the agent browser with `qbctl --profile agent quit`: memory is
-  shared. Don't close it while it holds something Raja hasn't finished with,
-  such as a filled form waiting for him to submit.
-- Open a menu and choose from it in one call (`qbctl select`, or a single
-  `qbctl js`). Try `.click()` before synthetic mouse events.
+  Log every step. For scripts, use `lightpanda fetch URL --dump markdown`, or
+  drive `lightpanda mcp` over stdio as the IEX script does. Run a long job as
+  a resumable script under `job run NAME -- SCRIPT`: it runs in the
+  background, logs to `~/.local/state/jobs/NAME.log`, and tells Raja when it
+  ends (`job --help`).
+- To watch a page for changes, add it with `webwatch add NAME URL` (`--select
+  CSS`, `--browser` for JS pages, `--every 6h`). A timer checks every 30
+  minutes and notifies Raja; `webwatch diff NAME` shows the last change.
