@@ -18,5 +18,5 @@ What this fleet works on, in priority order. The Chief re-reads this before ever
 
 ## Standing preferences
 
-- Workers run on `antigravity/gemini-4-neon` (via `dots-worker`) to preserve `google-ai-ultra` quota.
+- Workers run on `google/antigravity-gemini-4-neon` (via `dots-worker`) to preserve `google-ai-ultra` quota.
 - Keep reports short: numbers first, caveats second.

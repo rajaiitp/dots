@@ -65,7 +65,6 @@ link_all() {
   # Commands that live inside the linked folders.
   link "$HOME/.config/herdr-app/mods/md-view/mdd-wrapper.sh" "$HOME/.local/bin/mdd"
   link "$HOME/.pi/agent/extensions/chief/bin/chief-merge" "$HOME/.local/bin/chief-merge"
-  link "$HOME/.pi/agent/extensions/chief/bin/chief-send" "$HOME/.local/bin/chief-send"
 }
 
 setup() {

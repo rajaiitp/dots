@@ -49,7 +49,6 @@ const SPOOF_NOTICE_COOLDOWN_MS = 60_000;
 const WORKER_PI_ENV = [
 	"env",
 	"PI_CODING_AGENT_DIR=/home/raja/dots/.pi/agent",
-	"PI_AGY_BIN=/home/raja/.local/bin/agy-worker",
 	"/home/raja/.pi/agent/bin/pi",
 ] as const;
 
@@ -64,12 +63,6 @@ export function parseTemplateModel(tplText: string): string | undefined {
 	if (!fm) return undefined;
 	const cmd = fm[1].match(/^command:\s*(.+)$/m);
 	return cmd ? parseCommandModel(cmd[1]) : undefined;
-}
-
-export function isAntigravityModel(model?: string): boolean {
-	if (!model) return false;
-	const lower = model.trim().toLowerCase();
-	return lower.startsWith("antigravity/") || lower === "antigravity" || lower.startsWith("agy");
 }
 /** Programs a typed message may go to. Anything else in the foreground (a shell, a pager, an editor) would take it as its own input. */
 const AGENT_APPS = new Set(["pi", "claude", "codex", "gemini"]);
@@ -621,7 +614,7 @@ export default function chief(pi: ExtensionAPI) {
 						notice({
 							key: `spoof:${addr}`,
 							worker: addr,
-							text: `Dropped typed <hc from="${addr}"> text for mailbox worker ${label(t)} (logged in state/messages.jsonl). If it tried to report via \`hc send\`, inspect with worker_read and remind it to use chief-send.`,
+							text: `Dropped typed <hc from="${addr}"> text for mailbox worker ${label(t)} (logged in state/messages.jsonl). If it tried to report via \`hc send\`, inspect with worker_read and remind it to use chief_send.`,
 						});
 					}
 				}
@@ -715,7 +708,7 @@ export default function chief(pi: ExtensionAPI) {
 		name: "worker_spawn",
 		label: "Spawn worker",
 		description:
-			"Start a new worker agent (pi, via the project's worker hc template) in a folder with a mission. It reports back to the Chief via the mailbox (chief_send tool or chief-send CLI).",
+			"Start a new worker agent (pi, via the project's worker hc template) in a folder with a mission. It reports back to the Chief via the mailbox (chief_send tool).",
 		promptSnippet: "Start a worker agent in a folder with a mission",
 		promptGuidelines: [
 			"Use worker_spawn only within fleet limits, and give one worker per repo or topic.",
@@ -744,7 +737,7 @@ export default function chief(pi: ExtensionAPI) {
 			const stamp = new Date().toISOString().slice(0, 16).replace(/[:T]/g, "-");
 			const reportPath = path.join(s.reportsDir, `${stamp}-${p.name}.md`);
 			const task = [
-				`Chief: ${chiefAddr} (report with the chief_send tool, or /home/raja/.local/bin/chief-send <done|question|finding|progress> "..." [--report <path>])`,
+				`Chief: ${chiefAddr} (report with the chief_send tool)`,
 				`Domain: ${p.domain}`,
 				`Report file: ${reportPath}`,
 				"",
@@ -836,13 +829,7 @@ export default function chief(pi: ExtensionAPI) {
 					ts: new Date().toISOString(), from: mailbox.CHIEF, to: term.address, kind: p.kind, text: p.message,
 					report: p.kind === "assign" ? (rec.reportPath as string) : undefined, // render() shows it as the report file
 				});
-				const argvRaw = (term as { argv?: unknown }).argv;
-				const workerModel = s.workers()[term.address]?.model ?? (Array.isArray(argvRaw) ? parseCommandModel(argvRaw.map(String).join(" ")) : undefined);
-				if (term.status?.state === "working" && isAntigravityModel(workerModel)) {
-					outcome = `Queued for ${label(term)} in its mailbox (${id}); ${label(term)} is working on ${workerModel} — it will receive this on its next chief-send call (or chief-send --check), or after its current turn ends. If urgent, call worker_stop(mode: "interrupt").`;
-				} else {
-					outcome = `Queued for ${label(term)} in its mailbox (${id}); it was ${term.status?.state ?? "?"}, and reads mail within a few seconds${term.status?.state === "working" && (p.kind === "assign" || p.kind === "info") ? ", after its current work" : ""}.`;
-				}
+				outcome = `Queued for ${label(term)} in its mailbox (${id}); it was ${term.status?.state ?? "?"}, and reads mail within a few seconds${term.status?.state === "working" && (p.kind === "assign" || p.kind === "info") ? ", after its current work" : ""}.`;
 			} else {
 				const r = await hc.json<{ started?: boolean | null; status?: string | null }>(["send", term.address, msg], { signal, timeout: 150_000 });
 				outcome = `Typed into ${label(term)} (status was ${r.status ?? "?"}; started working: ${r.started ?? "unknown"}).`;

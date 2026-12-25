@@ -16,9 +16,6 @@
       "display": {
         "format": "ultra {remaining}% {reset}"
       }
-    },
-    "antigravity": {
-      "windows": []
     }
   }
 }
