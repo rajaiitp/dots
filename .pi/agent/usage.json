@@ -1,0 +1,16 @@
+{
+  "display": {
+    "format": "{remaining}% {reset}",
+    "separator": " · ",
+    "colors": {
+      "normal": "dim",
+      "warning": { "at": 81, "color": "warning" },
+      "critical": { "at": 100, "color": "error" }
+    }
+  },
+  "providers": {
+    "anthropic": {
+      "windows": ["fiveHour", "weekly"]
+    }
+  }
+}

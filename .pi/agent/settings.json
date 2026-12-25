@@ -6,18 +6,13 @@
     "npm:@pi-archimedes/sudo",
     "npm:@hypabolic/pi-hypa",
     "npm:@juicesharp/rpiv-todo",
-    {
-      "source": "npm:pi-subagents@0.83.0",
-      "skills": [],
-      "prompts": [],
-      "themes": []
-    },
     "npm:pi-powerline-footer",
     "npm:pi-web-access",
     "npm:pi-opencode-free",
     "npm:pi-zcode-provider@0.1.0",
-    "npm:@llblab/pi-claude-usage",
-    "npm:@juicesharp/rpiv-btw@2.16.0"
+    "npm:@juicesharp/rpiv-btw@2.16.0",
+    "npm:pi-antigravity-thin-client",
+    "npm:@patrick-lindemann/pi-usage"
   ],
   "theme": "kanagawa",
   "tuiMode": "regular",
@@ -30,16 +25,16 @@
     ]
   },
   "defaultThinkingLevel": "xhigh",
-  "lastChangelogVersion": "1.10.0",
+  "lastChangelogVersion": "1.11.0",
   "hideThinkingBlock": false,
-  "defaultProvider": "anthropic",
-  "defaultModel": "claude-opus-5-5",
+  "defaultProvider": "google-ai-ultra",
+  "defaultModel": "gemini-4-neon",
   "extensionChangelogVersions": {
     "{\"source\":\"npm:@eko24ive/pi-ask\",\"scope\":\"user\"}": "1.2.0",
-    "{\"source\":\"npm:pi-subagents@0.83.0\",\"scope\":\"user\"}": "0.83.0",
     "{\"source\":\"npm:pi-powerline-footer\",\"scope\":\"user\"}": "0.22.0",
     "{\"source\":\"npm:pi-web-access\",\"scope\":\"user\"}": "0.49.0",
-    "{\"source\":\"npm:@llblab/pi-claude-usage\",\"scope\":\"user\"}": "0.2.5"
+    "{\"source\":\"npm:pi-antigravity-thin-client\",\"scope\":\"user\"}": "0.6.0",
+    "{\"source\":\"npm:@patrick-lindemann/pi-usage\",\"scope\":\"user\"}": "0.5.3"
   },
   "compaction": {
     "keepRecentTokens": 40000,
@@ -59,7 +54,11 @@
     }
   },
   "enabledModels": [
-    "anthropic/claude-opus-5-5",
-    "anthropic/claude-fable-5-1"
+    "google-ai-ultra/gemini-helium",
+    "google-ai-ultra/gemini-4-neon",
+    "google-ai-ultra/gemini-4-carbon"
+  ],
+  "extensions": [
+    "-builtin:usage"
   ]
 }
