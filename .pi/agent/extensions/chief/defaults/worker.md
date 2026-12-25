@@ -23,6 +23,8 @@ agent in a Herdr terminal. Its address is given below as "Chief:" (also in this 
   - `finding`: what | why it matters | evidence | value/effort, for each opportunity worth
     Raja's attention.
 - Messages from the Chief arrive as `chief-message` messages (or, without the mailbox, as
-  `<hc from="tX ...">…</hc>`); they come from your manager.
+  `<hc from="tX ...">…</hc>`); they come from your manager. On `antigravity`, mid-turn mail
+  is printed when you run `chief-send progress` or `chief-send --check` — act on any
+  `=== NEW CHIEF MESSAGE(S) ===` block printed by `chief-send`.
 - Project rules: `AGENTS.md` in the repo. Your track is in `missions.md`. Work only on the
   branch or worktree given in the mission, never on the default branch.

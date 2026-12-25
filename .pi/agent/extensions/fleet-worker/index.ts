@@ -10,6 +10,10 @@
  * - Every few seconds the worker's own inbox is drained, and each message reaches the agent
  *   as a `chief-message` custom message: assign and info wait for the current work to finish
  *   (followUp), answer and direction land before the next model call (steer).
+ * - On `antigravity` models while a turn is active (`agent_start` .. `agent_settled`),
+ *   polling leaves unread messages in the inbox so `chief-send` CLI (or `chief_send` tool)
+ *   can atomically consume and surface them mid-turn without getting parked in
+ *   `deferredSteerBlocks`. Any mail not consumed during the turn is drained on `agent_settled`.
  */
 import { StringEnum } from "@earendil-works/pi-ai";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
@@ -19,17 +23,27 @@ import { CHIEF, KINDS_TO_CHIEF, LABEL, type Message, render, send, take } from "
 const POLL_MS = 3000;
 const TOOL = "chief_send";
 
+export function isAntigravityProvider(provider?: string): boolean {
+	if (!provider) return false;
+	const lower = provider.trim().toLowerCase();
+	return lower === "antigravity" || lower.startsWith("antigravity");
+}
+
 export default function fleetWorker(pi: ExtensionAPI) {
 	const me = process.env.HC_TERMINAL_ID;
 	const startedAt = Date.now() - process.uptime() * 1000;
 	let root: string | undefined;
 	let timer: ReturnType<typeof setInterval> | undefined;
 	let draining = false;
+	let busy = false;
+	let closed = false;
+	let provider: string | undefined;
 
 	const hide = () => pi.setActiveTools(pi.getActiveTools().filter((n) => n !== TOOL));
+	const shouldDeferDrain = () => busy && isAntigravityProvider(provider);
 
 	function drain() {
-		if (!root || !me || draining) return;
+		if (!root || !me || closed || draining || shouldDeferDrain()) return;
 		draining = true;
 		try {
 			const { got, dropped } = take(root, me, startedAt);
@@ -53,22 +67,48 @@ export default function fleetWorker(pi: ExtensionAPI) {
 
 	pi.on("session_start", async (_event, ctx) => {
 		stop();
+		closed = false;
+		provider = ctx.model?.provider;
+		busy = typeof ctx.isIdle === "function" ? !ctx.isIdle() : false;
 		if (!me || ctx.mode !== "tui") return hide();
 		if (!root) {
 			const r = await pi.exec("hc", ["get", me, "--json"], { timeout: 10_000 }).catch(() => undefined);
+			if (closed) return;
 			if (!r || r.code !== 0) return hide();
 			try {
 				root = (JSON.parse(r.stdout).labels ?? {})[LABEL] || undefined;
 			} catch {}
 			if (!root) return hide();
 		}
+		if (ctx.model !== undefined) provider = ctx.model.provider;
 		drain();
 		timer = setInterval(drain, POLL_MS);
 	});
 
-	pi.on("session_shutdown", async () => stop());
+	pi.on("session_shutdown", async () => {
+		closed = true;
+		busy = false;
+		stop();
+	});
 
-	pi.on("before_agent_start", async (event) => {
+	pi.on("model_select", async (event, ctx) => {
+		provider = event.model?.provider ?? ctx?.model?.provider;
+		if (!shouldDeferDrain()) drain();
+	});
+
+	pi.on("agent_start", async (_event, ctx) => {
+		if (ctx?.model !== undefined) provider = ctx.model.provider;
+		busy = true;
+	});
+
+	pi.on("agent_settled", async (_event, ctx) => {
+		if (ctx?.model !== undefined) provider = ctx.model.provider;
+		busy = false;
+		drain();
+	});
+
+	pi.on("before_agent_start", async (event, ctx) => {
+		if (ctx?.model !== undefined) provider = ctx.model.provider;
 		if (!root) return;
 		event.systemPromptOptions.sections ??= {};
 		event.systemPromptOptions.sections.fleet_worker = [
@@ -96,7 +136,19 @@ export default function fleetWorker(pi: ExtensionAPI) {
 			if (!root || !me) throw new Error("This session is not a fleet worker (no chief.mailbox label), so it has no Chief to write to.");
 			const msg: Message = { ts: new Date().toISOString(), from: me, to: CHIEF, kind: p.kind, text: p.text, report: p.report };
 			const id = send(root, CHIEF, msg);
-			return { content: [{ type: "text" as const, text: `Sent to the Chief (${id}).` }], details: { id } };
+			let out = `Sent to the Chief (${id}).`;
+			if (shouldDeferDrain()) {
+				const { got } = take(root, me, startedAt);
+				const chiefMsgs = got.filter(({ msg: m }) => m.from === CHIEF);
+				if (chiefMsgs.length > 0) {
+					const rendered = chiefMsgs.map(({ msg: m }) => render("chief-message from the Chief", m)).join("\n\n");
+					out += `\n\n=== NEW CHIEF MESSAGE(S) ===\n${rendered}\n=== END CHIEF MESSAGE(S) ===`;
+					if (p.kind === "done") {
+						out += "\nNote: unread Chief message(s) arrived before you finished; review and act on them before ending your turn.";
+					}
+				}
+			}
+			return { content: [{ type: "text" as const, text: out }], details: { id } };
 		},
 	});
 }

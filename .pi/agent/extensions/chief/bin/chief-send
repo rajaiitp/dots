@@ -2,9 +2,10 @@
 """CLI counterpart of fleet-worker's `chief_send` tool.
 
 Writes one message atomically into the Chief's mailbox (matching mailbox.ts),
-so workers whose model harness hides Pi tools (e.g. antigravity via
-pi-antigravity-thin-client) can report without triggering the Chief's typed-text
-spoof guard.
+and atomically consumes any unread Chief messages from this worker's inbox
+(printing them to stdout so mid-turn `antigravity` workers see them immediately
+without cancelling their running turn). Also supports `--check` to check/consume
+unread Chief messages without sending a report.
 """
 import argparse
 from datetime import datetime, timezone
@@ -25,7 +26,11 @@ def safe(name: str) -> str:
     return re.sub(r"[^A-Za-z0-9_.-]", "_", name)
 
 
-def resolve_mailbox_root(addr: str) -> str:
+def inbox_dir(root: str, inbox: str) -> str:
+    return os.path.join(root, safe(inbox))
+
+
+def resolve_terminal_info(addr: str) -> tuple[str, int]:
     res = subprocess.run(
         ["hc", "get", addr, "--json"],
         capture_output=True,
@@ -39,34 +44,145 @@ def resolve_mailbox_root(addr: str) -> str:
         data = json.loads(res.stdout)
     except json.JSONDecodeError as exc:
         raise SystemExit(f"chief-send: invalid JSON from hc get {addr}: {exc}")
-    root = (data.get("labels") or {}).get(LABEL)
+    if not isinstance(data, dict):
+        raise SystemExit(f"chief-send: unexpected JSON from hc get {addr}")
+    labels = data.get("labels")
+    root = labels.get(LABEL) if isinstance(labels, dict) else None
     if not isinstance(root, str) or not root:
         raise SystemExit(
             f"chief-send: terminal {addr} has no {LABEL} label (not a fleet worker)."
         )
-    return root
-
-
-def main() -> int:
-    parser = argparse.ArgumentParser(
-        prog="chief-send",
-        description="Send a short report to the Chief via the fleet mailbox.",
+    created_raw = data.get("created_ms")
+    created_ms = (
+        int(created_raw)
+        if isinstance(created_raw, (int, float)) and not isinstance(created_raw, bool) and created_raw > 0
+        else 0
     )
-    parser.add_argument("kind", choices=KINDS)
-    parser.add_argument("text", help="Short message (numbers first; truncated at 4000 chars).")
-    parser.add_argument("--report", help="Path of the report file, when applicable.")
-    args = parser.parse_args()
+    return root, created_ms
 
-    addr = os.environ.get("HC_TERMINAL_ID", "").strip()
-    if not addr:
-        raise SystemExit("chief-send: HC_TERMINAL_ID is not set (not running in an hc terminal).")
 
-    root = resolve_mailbox_root(addr)
-    text = args.text
+def parse_ts_ms(ts: object) -> float | None:
+    if not isinstance(ts, str) or not ts.strip():
+        return None
+    try:
+        dt = datetime.fromisoformat(ts.strip().replace("Z", "+00:00"))
+        return dt.timestamp() * 1000.0
+    except (ValueError, OverflowError, OSError):
+        return None
+
+
+def take_unread(
+    root: str, addr: str, not_before_ms: int = 0
+) -> tuple[list[tuple[str, dict[str, object]]], list[str]]:
+    """Atomically move unread Chief messages for `addr` into `read/` (matching mailbox.ts)."""
+    dir_path = inbox_dir(root, addr)
+    got: list[tuple[str, dict[str, object]]] = []
+    dropped: list[str] = []
+    try:
+        names = sorted(
+            n for n in os.listdir(dir_path) if n.endswith(".json") and not n.startswith(".")
+        )
+    except FileNotFoundError:
+        return got, dropped
+    if not names:
+        return got, dropped
+
+    read_dir = os.path.join(dir_path, "read")
+    os.makedirs(read_dir, exist_ok=True)
+    for msg_id in names:
+        src = os.path.join(dir_path, msg_id)
+        if not os.path.isfile(src):
+            continue
+        dst = os.path.join(read_dir, msg_id)
+        try:
+            os.rename(src, dst)
+        except FileNotFoundError:
+            continue  # another reader took it first
+        except OSError:
+            continue
+
+        msg: object = None
+        try:
+            with open(dst, "r", encoding="utf-8") as fh:
+                msg = json.load(fh)
+        except (OSError, UnicodeDecodeError, json.JSONDecodeError):
+            msg = None
+
+        if not isinstance(msg, dict):
+            dropped.append(f"{msg_id}: unreadable")
+            continue
+
+        sender = msg.get("from")
+        if not isinstance(sender, str) or not msg_id.endswith(f"-{safe(sender)}.json"):
+            dropped.append(f'{msg_id}: from "{sender}" does not match the file name')
+            continue
+        if sender != CHIEF:
+            dropped.append(f'{msg_id}: unexpected sender "{sender}" (expected "{CHIEF}")')
+            continue
+
+        ts_ms = parse_ts_ms(msg.get("ts"))
+        if ts_ms is None or ts_ms < not_before_ms:
+            dropped.append(
+                f"{msg_id}: older than this agent" if ts_ms is not None else f"{msg_id}: invalid ts"
+            )
+            continue
+
+        kind = msg.get("kind")
+        if not isinstance(kind, str) or not kind:
+            dropped.append(f"{msg_id}: missing kind")
+            continue
+
+        text = msg.get("text")
+        if not isinstance(text, str):
+            dropped.append(f"{msg_id}: no text")
+            continue
+
+        got.append((msg_id, msg))
+
+    return got, dropped
+
+
+def render_message(msg: dict[str, object]) -> str:
+    kind = str(msg["kind"]).upper()
+    body = str(msg["text"]).replace("```", "'''")
+    lines = [f"[chief-message from the Chief] {kind}", "```text", body, "```"]
+    report = msg.get("report")
+    if isinstance(report, str) and report:
+        lines.append(f"Report file: {report}")
+    return "\n".join(lines)
+
+
+def emit_unread(
+    root: str,
+    addr: str,
+    not_before_ms: int,
+    *,
+    check_only: bool = False,
+    sent_kind: str | None = None,
+) -> None:
+    got, dropped = take_unread(root, addr, not_before_ms)
+    for entry in dropped:
+        print(f"[chief-send] dropped bad inbox file: {entry}", file=sys.stderr)
+    if not got:
+        if check_only:
+            print("No new Chief messages.")
+        return
+    blocks = "\n\n".join(render_message(msg) for _, msg in got)
+    prefix = "" if check_only else "\n"
+    print(f"{prefix}=== NEW CHIEF MESSAGE(S) ===\n{blocks}\n=== END CHIEF MESSAGE(S) ===")
+    if sent_kind == "done":
+        print(
+            "Note: unread Chief message(s) arrived before you finished; "
+            "review and act on them before ending your turn."
+        )
+
+
+def send_report(root: str, addr: str, kind: str, raw_text: str, report: str | None) -> str:
+    text = raw_text
     if len(text) > TEXT_LIMIT:
         text = f"{text[:TEXT_LIMIT]}\n[cut at {TEXT_LIMIT} characters]"
 
-    inbox = os.path.join(root, CHIEF)
+    inbox = inbox_dir(root, CHIEF)
     os.makedirs(inbox, exist_ok=True)
     ms = int(time.time() * 1000)
     seq = os.getpid() % 10_000
@@ -77,15 +193,52 @@ def main() -> int:
         "ts": datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"),
         "from": addr,
         "to": CHIEF,
-        "kind": args.kind,
+        "kind": kind,
         "text": text,
     }
-    if args.report:
-        payload["report"] = args.report
+    if report:
+        payload["report"] = report
     with open(tmp, "w", encoding="utf-8") as fh:
         json.dump(payload, fh)
     os.rename(tmp, os.path.join(inbox, msg_id))
+    return msg_id
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(
+        prog="chief-send",
+        description="Send a short report to the Chief via the fleet mailbox and print any unread Chief mail.",
+    )
+    parser.add_argument(
+        "--check",
+        action="store_true",
+        help="Check and consume unread Chief messages without sending a report.",
+    )
+    parser.add_argument("kind", nargs="?", choices=KINDS)
+    parser.add_argument(
+        "text", nargs="?", help="Short message (numbers first; truncated at 4000 chars)."
+    )
+    parser.add_argument("--report", help="Path of the report file, when applicable.")
+    args = parser.parse_args()
+
+    if args.check:
+        if args.kind is not None or args.text is not None or args.report is not None:
+            parser.error("--check cannot be combined with kind, text, or --report")
+    elif args.kind is None or args.text is None:
+        parser.error("the following arguments are required: kind, text (or pass --check)")
+
+    addr = os.environ.get("HC_TERMINAL_ID", "").strip()
+    if not addr:
+        raise SystemExit("chief-send: HC_TERMINAL_ID is not set (not running in an hc terminal).")
+
+    root, created_ms = resolve_terminal_info(addr)
+    if args.check:
+        emit_unread(root, addr, created_ms, check_only=True)
+        return 0
+
+    msg_id = send_report(root, addr, args.kind, args.text, args.report)
     print(f"Sent to Chief ({msg_id}).")
+    emit_unread(root, addr, created_ms, check_only=False, sent_kind=args.kind)
     return 0
 
 

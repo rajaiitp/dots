@@ -839,7 +839,7 @@ export default function chief(pi: ExtensionAPI) {
 				const argvRaw = (term as { argv?: unknown }).argv;
 				const workerModel = s.workers()[term.address]?.model ?? (Array.isArray(argvRaw) ? parseCommandModel(argvRaw.map(String).join(" ")) : undefined);
 				if (term.status?.state === "working" && isAntigravityModel(workerModel)) {
-					outcome = `Queued for ${label(term)} in its mailbox (${id}); WARNING: ${label(term)} is working on ${workerModel} — pi-antigravity-thin-client defers mid-turn messages until the current ACP turn ends. If urgent, call worker_stop(mode: "interrupt") first.`;
+					outcome = `Queued for ${label(term)} in its mailbox (${id}); ${label(term)} is working on ${workerModel} — it will receive this on its next chief-send call (or chief-send --check), or after its current turn ends. If urgent, call worker_stop(mode: "interrupt").`;
 				} else {
 					outcome = `Queued for ${label(term)} in its mailbox (${id}); it was ${term.status?.state ?? "?"}, and reads mail within a few seconds${term.status?.state === "working" && (p.kind === "assign" || p.kind === "info") ? ", after its current work" : ""}.`;
 				}
