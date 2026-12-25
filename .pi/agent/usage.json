@@ -11,6 +11,14 @@
   "providers": {
     "anthropic": {
       "windows": ["fiveHour", "weekly"]
+    },
+    "google-ai-ultra": {
+      "display": {
+        "format": "ultra {remaining}% {reset}"
+      }
+    },
+    "antigravity": {
+      "windows": []
     }
   }
 }

@@ -45,6 +45,7 @@ export type WorkerRec = {
 	name?: string;
 	cwd?: string;
 	domain?: string;
+	model?: string;
 	mission?: string;
 	reportPath?: string;
 	startedAt?: string;

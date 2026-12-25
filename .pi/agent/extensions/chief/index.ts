@@ -45,6 +45,32 @@ type Notice = { key: string; worker?: string; text: string };
 
 const NAME_RE = /^[a-z0-9_-]{1,32}$/;
 const HC_FROM_RE = /<hc\s+from="([^"\s]+)[^"]*"/g;
+const SPOOF_NOTICE_COOLDOWN_MS = 60_000;
+const WORKER_PI_ENV = [
+	"env",
+	"PI_CODING_AGENT_DIR=/home/raja/dots/.pi/agent",
+	"PI_AGY_BIN=/home/raja/.local/bin/agy-worker",
+	"/home/raja/.pi/agent/bin/pi",
+] as const;
+
+export function parseCommandModel(command: string): string | undefined {
+	const m = command.match(/(?:^|\s)--model(?:=|\s+)(?:"([^"]+)"|'([^']+)'|(\S+))/);
+	const val = (m?.[1] ?? m?.[2] ?? m?.[3] ?? "").trim();
+	return val || undefined;
+}
+
+export function parseTemplateModel(tplText: string): string | undefined {
+	const fm = tplText.match(/^---\r?\n([\s\S]*?)\r?\n---/);
+	if (!fm) return undefined;
+	const cmd = fm[1].match(/^command:\s*(.+)$/m);
+	return cmd ? parseCommandModel(cmd[1]) : undefined;
+}
+
+export function isAntigravityModel(model?: string): boolean {
+	if (!model) return false;
+	const lower = model.trim().toLowerCase();
+	return lower.startsWith("antigravity/") || lower === "antigravity" || lower.startsWith("agy");
+}
 /** Programs a typed message may go to. Anything else in the foreground (a shell, a pager, an editor) would take it as its own input. */
 const AGENT_APPS = new Set(["pi", "claude", "codex", "gemini"]);
 const CHIEF_TOOLS = ["fleet", "worker_spawn", "worker_tell", "worker_read", "worker_stop", "escalate", "resolve", "opportunity", "backlog"];
@@ -80,6 +106,7 @@ export default function chief(pi: ExtensionAPI) {
 	const graceTimers = new Map<string, ReturnType<typeof setTimeout>>();
 	const lastReport = new Map<string, number>();
 	const silentIdles = new Map<string, number>();
+	const spoofNoticed = new Map<string, number>();
 	const wakeTimes: number[] = [];
 
 	const cfg = (): Config => store!.config();
@@ -571,16 +598,33 @@ export default function chief(pi: ExtensionAPI) {
 	}
 
 	// Record worker reports that hc types into this terminal (workers started before the mailbox).
-	// Typed text claiming to come from a mailbox worker is not a report: it is dropped unseen.
+	// Typed text claiming to come from a mailbox worker is not a report: drop it unseen, and warn the Chief.
 	pi.on("input", async (event) => {
 		if (!store) return { action: "continue" as const };
 		let handled = false;
+		const droppedAddrs = new Set<string>();
 		for (const m of event.text.matchAll(HC_FROM_RE)) {
 			const addr = m[1];
 			const t = live.get(addr);
 			if (t && usesMailbox(t)) {
 				store.logMessage({ dir: "in", peer: addr, text: `[dropped: typed text claiming to be from mailbox worker ${addr}] ${event.text.slice(0, 500)}` });
 				handled = true;
+				if (!droppedAddrs.has(addr)) {
+					droppedAddrs.add(addr);
+					ui?.notify(
+						`Chief: dropped typed <hc from="${addr}"> message (${label(t)} uses the mailbox; logged in state/messages.jsonl).`,
+						"warning",
+					);
+					const now = Date.now();
+					if (now - (spoofNoticed.get(addr) ?? 0) >= SPOOF_NOTICE_COOLDOWN_MS) {
+						spoofNoticed.set(addr, now);
+						notice({
+							key: `spoof:${addr}`,
+							worker: addr,
+							text: `Dropped typed <hc from="${addr}"> text for mailbox worker ${label(t)} (logged in state/messages.jsonl). If it tried to report via \`hc send\`, inspect with worker_read and remind it to use chief-send.`,
+						});
+					}
+				}
 				continue;
 			}
 			onReport(addr, event.text);
@@ -651,7 +695,7 @@ export default function chief(pi: ExtensionAPI) {
 				rows = items.map((i) => {
 					const rec = reg[i.address];
 					const lr = lastReport.get(i.address) ?? (rec?.lastReportAt ? Date.parse(rec.lastReportAt) : undefined);
-					return `- ${label(i)} [${i.status ?? "?"}${rec?.parked ? " parked" : ""}] cwd=${i.cwd} domain=${rec?.domain ?? "?"} turn=${i.turn ?? 0} last-report=${ago(lr)}\n  mission: ${(rec?.mission ?? "(unknown)").replace(/\s+/g, " ").slice(0, 300)}`;
+					return `- ${label(i)} [${i.status ?? "?"}${rec?.parked ? " parked" : ""}] cwd=${i.cwd} domain=${rec?.domain ?? "?"} model=${rec?.model ?? "?"} turn=${i.turn ?? 0} last-report=${ago(lr)}\n  mission: ${(rec?.mission ?? "(unknown)").replace(/\s+/g, " ").slice(0, 300)}`;
 				});
 			}
 			const inbox = s.escalations().filter((e) => e.status === "open");
@@ -710,6 +754,8 @@ export default function chief(pi: ExtensionAPI) {
 			].join("\n");
 
 			const tplPath = ensureTemplate(s, c.workerTemplate);
+			const tplRaw = fs.readFileSync(tplPath, "utf8");
+			const model = p.model?.trim() || parseTemplateModel(tplRaw);
 			const base = [
 				"run", "--bg", "--outlive-parent", "--name", p.name, "--cwd", cwd,
 				"--label", c.fleetLabel, "--label", `chief.domain=${p.domain}`, "--label", `${mailbox.LABEL}=${mailboxRoot()}`,
@@ -717,8 +763,8 @@ export default function chief(pi: ExtensionAPI) {
 			let argv: string[];
 			if (p.model) {
 				// Direct launch so a model can be chosen; the protocol text comes from the template body.
-				const tpl = fs.readFileSync(tplPath, "utf8").replace(/^---[\s\S]*?---\s*/, "");
-				argv = [...base, "--", "pi", "--model", p.model, `${tpl}\n\n${task}`];
+				const tpl = tplRaw.replace(/^---[\s\S]*?---\s*/, "");
+				argv = [...base, "--", ...WORKER_PI_ENV, "--model", p.model, `${tpl}\n\n${task}`];
 			} else {
 				argv = [...base, c.workerTemplate, task];
 			}
@@ -728,6 +774,7 @@ export default function chief(pi: ExtensionAPI) {
 				name: p.name,
 				cwd,
 				domain: p.domain,
+				model,
 				mission: p.mission,
 				reportPath,
 				startedAt: new Date().toISOString(),
@@ -736,7 +783,7 @@ export default function chief(pi: ExtensionAPI) {
 			decision("spawn", `${p.name} (${res.address}) in ${cwd}: ${p.mission.slice(0, 200)}`, p.rationale, res.address);
 			const fm = res.first_message;
 			const warn = fm && fm.sent === false ? `\nWARNING: the first task was NOT delivered (${fm.reason ?? "unknown"}). Use worker_read, then worker_tell.` : "";
-			return text(`Spawned ${p.name} as ${res.address} in ${cwd}.\nReport file: ${reportPath}${warn}`, { address: res.address });
+			return text(`Spawned ${p.name} as ${res.address} in ${cwd}${model ? ` (${model})` : ""}.\nReport file: ${reportPath}${warn}`, { address: res.address });
 		},
 	});
 
@@ -789,7 +836,13 @@ export default function chief(pi: ExtensionAPI) {
 					ts: new Date().toISOString(), from: mailbox.CHIEF, to: term.address, kind: p.kind, text: p.message,
 					report: p.kind === "assign" ? (rec.reportPath as string) : undefined, // render() shows it as the report file
 				});
-				outcome = `Queued for ${label(term)} in its mailbox (${id}); it was ${term.status?.state ?? "?"}, and reads mail within a few seconds${term.status?.state === "working" && (p.kind === "assign" || p.kind === "info") ? ", after its current work" : ""}.`;
+				const argvRaw = (term as { argv?: unknown }).argv;
+				const workerModel = s.workers()[term.address]?.model ?? (Array.isArray(argvRaw) ? parseCommandModel(argvRaw.map(String).join(" ")) : undefined);
+				if (term.status?.state === "working" && isAntigravityModel(workerModel)) {
+					outcome = `Queued for ${label(term)} in its mailbox (${id}); WARNING: ${label(term)} is working on ${workerModel} — pi-antigravity-thin-client defers mid-turn messages until the current ACP turn ends. If urgent, call worker_stop(mode: "interrupt") first.`;
+				} else {
+					outcome = `Queued for ${label(term)} in its mailbox (${id}); it was ${term.status?.state ?? "?"}, and reads mail within a few seconds${term.status?.state === "working" && (p.kind === "assign" || p.kind === "info") ? ", after its current work" : ""}.`;
+				}
 			} else {
 				const r = await hc.json<{ started?: boolean | null; status?: string | null }>(["send", term.address, msg], { signal, timeout: 150_000 });
 				outcome = `Typed into ${label(term)} (status was ${r.status ?? "?"}; started working: ${r.started ?? "unknown"}).`;
@@ -811,8 +864,9 @@ export default function chief(pi: ExtensionAPI) {
 			lines: Type.Optional(Type.Integer({ minimum: 0, maximum: 2000, description: "History lines above the screen (default 80)" })),
 		}),
 		async execute(_id, p, signal) {
+			need();
 			needHc();
-			const term = await hc.get(p.worker);
+			const term = await ensureMember(p.worker);
 			const screen = await hc.text(["read", term.address, "--lines", String(p.lines ?? 80)], { signal });
 			const tr = truncateTail(screen, { maxLines: 400, maxBytes: 30_000 });
 			const st = term.status;
@@ -1035,6 +1089,24 @@ export default function chief(pi: ExtensionAPI) {
 
 	pi.registerCommand("peek", {
 		description: "Peek at a worker in the Herdr window: /peek <t|name>",
+		getArgumentCompletions: (prefix) => {
+			const q = prefix.trim().toLowerCase();
+			const seen = new Set<string>();
+			const items: Array<{ value: string; label: string; description?: string }> = [];
+			for (const t of live.values()) {
+				if (t.state !== "live") continue;
+				const st = t.status?.state ?? "?";
+				if (t.name && !seen.has(t.name) && t.name.toLowerCase().startsWith(q)) {
+					seen.add(t.name);
+					items.push({ value: t.name, label: t.name, description: `${t.address} · ${st}` });
+				}
+				if (!seen.has(t.address) && t.address.toLowerCase().startsWith(q)) {
+					seen.add(t.address);
+					items.push({ value: t.address, label: t.address, description: t.name ? `${t.name} · ${st}` : st });
+				}
+			}
+			return items.length ? items : null;
+		},
 		handler: async (args, ctx) => {
 			const t = args.trim();
 			if (!t) return ctx.ui.notify("Usage: /peek <worker>", "warning");
