@@ -8,14 +8,5 @@
       "critical": { "at": 100, "color": "error" }
     }
   },
-  "providers": {
-    "anthropic": {
-      "windows": ["fiveHour", "weekly"]
-    },
-    "google-ai-ultra": {
-      "display": {
-        "format": "ultra {remaining}% {reset}"
-      }
-    }
-  }
+  "providers": {}
 }
