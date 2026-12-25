@@ -1,0 +1,8 @@
+{
+  "maxWorkers": 3,
+  "targetWorkers": 2,
+  "workerTemplate": "dots-worker",
+  "fleetLabel": "chief.fleet=dots",
+  "autopilot": true,
+  "desktopNotifications": true
+}

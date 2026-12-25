@@ -671,7 +671,7 @@ export default function chief(pi: ExtensionAPI) {
 		name: "worker_spawn",
 		label: "Spawn worker",
 		description:
-			"Start a new worker agent (pi, via the project's worker hc template) in a folder with a mission. It reports back to the Chief with hc send.",
+			"Start a new worker agent (pi, via the project's worker hc template) in a folder with a mission. It reports back to the Chief via the mailbox (chief_send tool or chief-send CLI).",
 		promptSnippet: "Start a worker agent in a folder with a mission",
 		promptGuidelines: [
 			"Use worker_spawn only within fleet limits, and give one worker per repo or topic.",
@@ -700,7 +700,7 @@ export default function chief(pi: ExtensionAPI) {
 			const stamp = new Date().toISOString().slice(0, 16).replace(/[:T]/g, "-");
 			const reportPath = path.join(s.reportsDir, `${stamp}-${p.name}.md`);
 			const task = [
-				`Chief: ${chiefAddr} (reach it with: hc send ${chiefAddr} "...")`,
+				`Chief: ${chiefAddr} (report with the chief_send tool, or /home/raja/.local/bin/chief-send <done|question|finding|progress> "..." [--report <path>])`,
 				`Domain: ${p.domain}`,
 				`Report file: ${reportPath}`,
 				"",

@@ -1,0 +1,93 @@
+#!/usr/bin/env python3
+"""CLI counterpart of fleet-worker's `chief_send` tool.
+
+Writes one message atomically into the Chief's mailbox (matching mailbox.ts),
+so workers whose model harness hides Pi tools (e.g. antigravity via
+pi-antigravity-thin-client) can report without triggering the Chief's typed-text
+spoof guard.
+"""
+import argparse
+from datetime import datetime, timezone
+import json
+import os
+import re
+import subprocess
+import sys
+import time
+
+KINDS = ("done", "question", "finding", "progress")
+CHIEF = "chief"
+LABEL = "chief.mailbox"
+TEXT_LIMIT = 4000
+
+
+def safe(name: str) -> str:
+    return re.sub(r"[^A-Za-z0-9_.-]", "_", name)
+
+
+def resolve_mailbox_root(addr: str) -> str:
+    res = subprocess.run(
+        ["hc", "get", addr, "--json"],
+        capture_output=True,
+        text=True,
+        timeout=10,
+    )
+    if res.returncode != 0:
+        detail = res.stderr.strip() or res.stdout.strip() or f"exit {res.returncode}"
+        raise SystemExit(f"chief-send: hc get {addr} failed: {detail}")
+    try:
+        data = json.loads(res.stdout)
+    except json.JSONDecodeError as exc:
+        raise SystemExit(f"chief-send: invalid JSON from hc get {addr}: {exc}")
+    root = (data.get("labels") or {}).get(LABEL)
+    if not isinstance(root, str) or not root:
+        raise SystemExit(
+            f"chief-send: terminal {addr} has no {LABEL} label (not a fleet worker)."
+        )
+    return root
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(
+        prog="chief-send",
+        description="Send a short report to the Chief via the fleet mailbox.",
+    )
+    parser.add_argument("kind", choices=KINDS)
+    parser.add_argument("text", help="Short message (numbers first; truncated at 4000 chars).")
+    parser.add_argument("--report", help="Path of the report file, when applicable.")
+    args = parser.parse_args()
+
+    addr = os.environ.get("HC_TERMINAL_ID", "").strip()
+    if not addr:
+        raise SystemExit("chief-send: HC_TERMINAL_ID is not set (not running in an hc terminal).")
+
+    root = resolve_mailbox_root(addr)
+    text = args.text
+    if len(text) > TEXT_LIMIT:
+        text = f"{text[:TEXT_LIMIT]}\n[cut at {TEXT_LIMIT} characters]"
+
+    inbox = os.path.join(root, CHIEF)
+    os.makedirs(inbox, exist_ok=True)
+    ms = int(time.time() * 1000)
+    seq = os.getpid() % 10_000
+    msg_id = f"{ms:013d}-{seq:04d}-{safe(addr)}.json"
+    # Same-directory write + rename keeps the file atomic (mailbox.ts contract).
+    tmp = os.path.join(inbox, f".{msg_id}.tmp")
+    payload: dict[str, str] = {
+        "ts": datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"),
+        "from": addr,
+        "to": CHIEF,
+        "kind": args.kind,
+        "text": text,
+    }
+    if args.report:
+        payload["report"] = args.report
+    with open(tmp, "w", encoding="utf-8") as fh:
+        json.dump(payload, fh)
+    os.rename(tmp, os.path.join(inbox, msg_id))
+    print(f"Sent to Chief ({msg_id}).")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

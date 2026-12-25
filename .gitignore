@@ -33,9 +33,13 @@ __pycache__/
 .pi/agent/run-history.jsonl
 .pi/agent/pi-subagents/last-seen-version.json
 .pi/agent/pi-web-access/last-seen-version.json
-# pi's own copies of fd and rg (it downloads them when they are missing)
+# pi's own binaries, managed installs, and caches
 .pi/agent/bin/fd
 .pi/agent/bin/rg
+.pi/agent/bin/pi
+.pi/agent/bin/pi-node
+.pi/agent/install/
+.pi/agent/cache/
 
 # --- Herdr: the folders are linked whole; git keeps only personal config ---
 # herdr: logs, sockets and saved sessions.
@@ -85,5 +89,6 @@ __pycache__/
 .config/herdr-app/**/*.old-*
 
 # --- Other app-written files ---
+/state/
 .config/tuios/.reload-themes
 .config/tmux/plugins/
